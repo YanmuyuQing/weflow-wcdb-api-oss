@@ -1,0 +1,41 @@
+# WeFlow 6.3.1 朋友圈和年度报告回归检查
+
+本目录的 JavaScript 和 CSS 由 `scripts/patch_weflow_reports.py` 嵌入本机应用的副本。脚本检查应用版本、ASAR 头、6 个目标资源的 SHA-256 和匹配位置。它只支持前序修复完成后的特定 6.3.1 构建。遇到不同构建时，需要重新核对宿主代码和接口。
+
+## 数据口径
+
+- 排行按动态 ID 去重，同一账号在一条动态上的点赞只算一次。保留 `likes` 显示名数组，用 `likeUsers` 区分同名账号。缺少账号标识的旧记录只能按名称统计。
+- 年度收到和送出的赞按本机可识别账号及动态的发布时间统计，排除自赞。总次数单独累计，不受前十名限制。未同步到本机的记录不在统计范围内。
+- 私聊月份使用 1 到 12。通用汇总继续按年月分组。年度热力图从周一开始，凌晨时段为本地时间 0 时至 6 时前。
+- 一小时以上的空档（严格大于 3600 秒）开始一次新对话。统计对方发言后本人首次回复的用时，排除同秒和超过一小时的回复。连续天数按本地日历计算。
+
+## 验证
+
+先按根目录说明构建 macOS 库。以下操作使用临时测试数据，不需要个人微信资料。原生测试要求同目录有配套的 `libWCDB.dylib`，并可加载 zstd。在仓库根目录执行以下命令。
+
+```sh
+cp deps/macos/universal/libWCDB.dylib build-macos/
+export WEFLOW_API_LIB="$PWD/build-macos/libwcdb_api.dylib"
+python3 tests/test_sns_media_parser.py
+node --test tests/test_moments_ranking.mjs
+python3 -m unittest discover -s tests -p 'test_*.py'
+TZ=America/New_York python3 tests/test_report_integration.py
+TZ=Asia/Kathmandu python3 tests/test_report_integration.py
+python3 tests/benchmark_reports.py "$WEFLOW_API_LIB" --repeats 7
+```
+
+基准测试创建 40 个会话、12 万条消息和 3000 条动态。各项以毫秒表示，去掉首次预热后取中位数。分组计数与逐页计数分别测量，年度朋友圈统计包含实际的互动解析。
+
+## 验证应用副本
+
+可选的 Worker 测试读取匹配的原应用包，提取经校验的报告和 WCDB Worker，并针对临时账号运行。请将 `NODE_PATH` 设为包含 koffi 的绝对模块目录。验证环境使用 Node 24 和 koffi 3。
+
+```sh
+export WEFLOW_TEST_APP=/Applications/WeFlow.app
+python3 tests/test_report_worker.py
+python3 scripts/patch_weflow_reports.py --app "$WEFLOW_TEST_APP" --check
+python3 scripts/patch_weflow_reports.py --app "$WEFLOW_TEST_APP" --output-dir artifacts/report-stage
+node tests/test_agent_tool_stream.mjs --after artifacts/report-stage/app.asar
+```
+
+输出目录中的 `app.asar` 和 `Info.plist` 需与新构建的原生库配套，并在应用副本上完成签名和验证。脚本不覆盖安装目录。测试 UI 时可用同秒发布的 121 条动态核对排行、列表和导出的条数，并检查空年份、长昵称、常用语和全部 11 张导出图片。

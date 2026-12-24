@@ -1,0 +1,190 @@
+.annual-report-window .scene:not(.active) .float-el { animation-play-state: paused }
+.annual-report-window #scene-2 .title-time,
+.annual-report-window [data-report-phrase],
+.annual-report-window #scene-4 .float-el .serif {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.annual-report-window #scene-2 .title-time { max-width: 84vw; line-height: 1.22 }
+.annual-report-window [data-report-phrase] { max-width: 26vw }
+.annual-report-window #scene-4 .float-el .serif {
+  max-width: 100%;
+  font-size: clamp(14px, 1.6vw, 22px) !important;
+}
+.annual-report-window #scene-4 .float-el .mono { color: var(--c-text-muted) !important }
+.annual-report-window #scene-5 .desc-text { margin-top: 0; text-align: center }
+.annual-report-window #scene-5 .desc-text [title],
+.annual-report-window #scene-7 [title],
+.annual-report-window #scene-8 .s8-hero-unit .s8-name {
+  max-width: 80vw;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.25;
+}
+.annual-report-window #scene-5 .desc-text [title] { font-size: min(6vw, 9vh) !important }
+.annual-report-window #scene-5 .desc-text:last-child { bottom: 12vh !important }
+.annual-report-window #scene-6 > div:not(.en-tag) > .reveal-wrap,
+.annual-report-window #scene-7 > .reveal-wrap:not(.en-tag):not(.desc-text) {
+  width: 39vw !important;
+  max-width: 39vw;
+  overflow-wrap: anywhere;
+}
+.annual-report-window #scene-6 > div > .reveal-wrap:first-child,
+.annual-report-window #scene-7 > .reveal-wrap:nth-child(2) { left: 9vw !important }
+.annual-report-window #scene-6 > div > .reveal-wrap:last-child,
+.annual-report-window #scene-7 > .reveal-wrap:nth-child(3) { right: 9vw !important }
+.annual-report-window #scene-7 [title] { max-width: 100% }
+.annual-report-window #scene-7 .num-display.delay-5 { font-size: min(4.5vw, 8vh) !important }
+.annual-report-window #scene-7 :is(.delay-3,.delay-6),
+.annual-report-window #scene-6 :is(.delay-3,.delay-6) {
+  font-size: clamp(14px, 1.5vw, 20px) !important;
+  line-height: 1.65;
+}
+.annual-report-window #scene-8 .s8-hero-unit {
+  min-width: 0;
+  grid-area: 2/2/6/12;
+  align-items: flex-start;
+}
+.annual-report-window #scene-8 .s8-hero-unit .s8-name {
+  max-width: 67vw;
+  font-size: min(7vw, 11vh);
+}
+.annual-report-window #scene-8 .s8-hero-unit .s8-meta { gap: .2em; letter-spacing: .1em }
+.annual-report-window #scene-8 .s8-fragments {
+  position: relative;
+  inset: auto;
+  grid-area: 6/2/13/12;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: space-evenly;
+}
+.annual-report-window #scene-8 .fragment {
+  position: relative;
+  inset: auto !important;
+  max-width: none !important;
+  text-align: left !important;
+  margin-top: 0;
+  font-size: clamp(12px, 2.1vh, 18px);
+  line-height: 1.6;
+}
+.annual-report-window #scene-8 .s8-empty-wrap { grid-area: 4/2/10/12; align-self: center }
+.annual-report-window #scene-8 .s8-empty-wrap .s8-empty-text { font-size: clamp(1rem, 2vw, 1.6rem); line-height: 1.8 }
+
+/* Each phrase has a bounded area, including its floating animation. */
+.annual-report-window #scene-9 {
+  --cols: min(3, var(--phrases));
+  display: grid;
+  grid-template-columns: repeat(var(--cols), minmax(0, 1fr));
+  grid-auto-rows: minmax(0, 1fr);
+  padding: 14vh 9vw 8vh;
+  gap: 1vh 3vw;
+  align-items: center;
+  justify-items: center;
+}
+.annual-report-window #scene-9 .word-burst {
+  position: relative;
+  transform: none;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  text-align: center;
+  line-height: 1.3;
+  font-size: min(var(--size), 5vh, calc(75vw / var(--cols) / var(--units)));
+  color: var(--c-text-bright);
+}
+.annual-report-window #scene-9 .word-burst:nth-of-type(3n+2) { color: var(--c-gold-strong) }
+.annual-report-window #scene-9 .word-burst::after {
+  display: block;
+  margin-top: 1vh;
+  font: 500 clamp(11px, 1.4vh, 15px) InterLocal, sans-serif;
+  letter-spacing: .07em;
+  color: var(--c-text-soft);
+  content: attr(data-count);
+}
+.annual-report-window #scene-9 .desc-text { margin: 0 !important; text-align: center }
+
+/* Keep both parts of the final page in the same flow, even in a short window. */
+.annual-report-window #scene-10 { gap: 3.5vh; padding-top: 4vh }
+.annual-report-window #scene-10 .report-summary,
+.annual-report-window #scene-10 .btn-wrap {
+  width: min(78vw, 950px) !important;
+  position: relative !important;
+  inset: auto !important;
+  transform: none !important;
+  flex: 0 0 auto;
+}
+.annual-report-window #scene-10 .report-summary > div { gap: 1.6vh !important }
+.annual-report-window #scene-10 .report-summary > div > div:nth-child(3) {
+  padding: 3vh 0 !important;
+  margin-top: 2vh !important;
+  display: grid !important;
+  grid-template-columns: 1fr 1fr 1.25fr;
+}
+.annual-report-window #scene-10 .report-summary > div > div:nth-child(3) .num-display {
+  color: var(--c-paper-ink) !important;
+  font-size: min(3.5vw, 5vh) !important;
+}
+.annual-report-window #scene-10 .report-summary > div > div:nth-child(3) [data-report-phrase="long"].num-display {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+  font-size: min(2vw, 2.7vh) !important;
+  line-height: 1.35;
+}
+.annual-report-window #scene-10 .report-summary > div > div:last-child {
+  margin-top: 1.2vh !important;
+  font-size: clamp(14px, 2.1vh, 20px) !important;
+  line-height: 1.7;
+}
+.annual-report-window #scene-10:not(.active) .btn { pointer-events: none }
+.annual-report-window.exporting-scenes #scene-10 .btn { visibility: hidden }
+.annual-report-window button:focus-visible { outline: 2px solid var(--c-gold-strong); outline-offset: -3px }
+@media (max-height: 610px), (max-width: 740px) {
+  .annual-report-window #scene-10 .btn-wrap > .serif { display: none }
+  .annual-report-window #scene-5 .desc-text:last-child { bottom: 8vh !important }
+  .annual-report-window #scene-6 .delay-3 > span, .annual-report-window #scene-6 .delay-6 > span { display: none }
+  .annual-report-window #scene-8 .fragment.f3 { display: none }
+}
+@media (max-width: 680px) {
+  .annual-report-window #scene-9 { --cols: min(2, var(--phrases)); padding: 13vh 8vw 6vh }
+  .annual-report-window #scene-9 .word-burst { font-size: min(max(4vw, var(--size)), 3.3vh, calc(78vw / var(--cols) / var(--units))) }
+  .annual-report-window #scene-9 .float-el { animation: none }
+}
+@media (prefers-reduced-motion: reduce) {
+  .annual-report-window *, .annual-report-window *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .annual-report-window canvas { display: none }
+}
+
+.annual-report-window .dot-nav:focus-visible { outline: 2px solid currentColor; outline-offset: 4px }
+.annual-report-window .scene:not(.active) .s8-name { animation-play-state: paused !important }
+
+.annual-report-window .moment-summary {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 3vw;
+  color: var(--c-paper-ink);
+  letter-spacing: .03em;
+}
+.annual-report-window .moment-summary > span:first-child { text-align: right }
+.annual-report-window .moment-summary > span:nth-child(2) { text-align: left }
+.annual-report-window .moment-summary strong { font-variant-numeric: tabular-nums }
+.annual-report-window .moment-summary small {
+  grid-column: 1 / -1;
+  font-size: clamp(12px, 1.65vh, 15px);
+  color: var(--c-paper-muted);
+}
+
+.annual-report-window.exporting-scenes *,
+.annual-report-window.exporting-scenes *::before,
+.annual-report-window.exporting-scenes *::after {
+  transition: none !important;
+  animation: none !important;
+}
+.annual-report-window.exporting-scenes .scene:not(.active) { visibility: hidden }
