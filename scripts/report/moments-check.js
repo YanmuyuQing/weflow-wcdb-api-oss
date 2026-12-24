@@ -149,6 +149,7 @@ function makeMomentsChecker(service, isVideo, readPage = (size, offset) => servi
       if (state.lastPage && state.copies && !state.copies.pending) momentsBeginCopies(state.copies, state.index)
       const done = !!state.stopReason || (state.lastPage && !state.pending?.length && (!state.copies || state.copiesDone === true))
       state.busy = false
+      if (done && state.copies && active()) momentsPublishPhotos(service, account, state.copies)
       if (done) stop(sender, state)
       else state.timer = setTimeout(() => stop(sender, state), 60000)
       const result = {done, all: {...state.all}, mine: {...state.mine}, indexed: state.index?.size || 0}

@@ -3,7 +3,8 @@
 function momentsCopyPlan() {
   return {
     files: new Set(), claims: new Map(), observed: new Set(), budget: 512 * 1024 ** 2,
-    savedBytes: 0, result: {
+    photos: momentsImagePlan(), savedBytes: 0, result: {
+      photosChecked: 0, photosMatched: 0, photosSkipped: 0,
       declared: 0, checked: 0, skipped: 0, matched: 0, added: 0, failed: 0, limited: false,
     },
   }
@@ -33,7 +34,10 @@ function momentsCopyClaims(plan, resolve, names, item, ref) {
 
 function momentsBeginCopies(plan, index) {
   for (const group of index.values()) {
-    for (const file of group) if (/\.(?:jpg|mp4)$/.test(file)) plan.files.add(file)
+    for (const file of group) {
+      if (/\.(?:jpg|mp4)$/.test(file)) plan.files.add(file)
+      else if (/[\\/]Img[\\/]/.test(file)) plan.photos.files.push(file)
+    }
   }
   plan.pending = plan.files.values()
   plan.wanted = new Map()
@@ -131,7 +135,7 @@ async function momentsCompareCopy(plan, file, service, active) {
   }
 }
 
-async function momentsCopyBatch(plan, service, active) {
+async function momentsCopyFiles(plan, service, active) {
   for (let i = 0; i < 24 && active(); i++) {
     const next = plan.pending.next()
     if (next.done) return true
@@ -144,4 +148,12 @@ async function momentsCopyBatch(plan, service, active) {
     }
   }
   return false
+}
+
+async function momentsCopyBatch(plan, service, active) {
+  if (!plan.filesDone) {
+    plan.filesDone = await momentsCopyFiles(plan, service, active)
+    if (!plan.filesDone || !active()) return false
+  }
+  return momentsComparePhotos(plan, service, active)
 }

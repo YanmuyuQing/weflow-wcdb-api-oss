@@ -334,3 +334,21 @@ test('media errors distinguish transient failures without exposing addresses or 
   assert.match(momentsPreviewError({ error: 'ETIMEDOUT' }), /超时/)
   assert.doesNotMatch(momentsPreviewError({ error: 'https://example.test/private' }), /private|https/)
 })
+
+test('contact pages count rows separately from distinct posts and allow retry after a duplicate page', () => {
+  const {mergeMomentsPage} = helpers
+  const rows = ids => ids.map(id => ({id, createTime: 1234}))
+  const first = mergeMomentsPage({posts: [], offset: 0}, rows([1, 2, 3]), 3)
+  const repeat = mergeMomentsPage(first, rows([1, 2, 3]), 3)
+  assert.equal(repeat.retry, true)
+  assert.equal(repeat.more, true)
+  assert.equal(repeat.offset, 3)
+  const next = mergeMomentsPage(repeat, rows([3, 4, 5]), 3)
+  assert.equal(next.offset, 6)
+  assert.equal(next.posts.length, 5)
+  assert.equal(next.retry, false)
+  const last = mergeMomentsPage(next, rows([6, 6]), 3)
+  assert.equal(last.more, false)
+  assert.equal(last.offset, 8)
+  assert.deepEqual([...last.posts.map(item => item.id)], [1, 2, 3, 4, 5, 6])
+})

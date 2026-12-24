@@ -58,3 +58,27 @@ function momentLikeName(person) {
   if (typeof person === 'string') return person
   return person?.nickname || person?.username || '未知用户'
 }
+
+// The database cursor counts raw rows. The list counts distinct posts.
+// Publish both together before releasing the in-flight scroll lock.
+function mergeMomentsPage(previous, rows, limit) {
+  const seen = new Set(previous.posts.map(post => String(post.id ?? post.tid ?? '')).filter(Boolean))
+  const fresh = []
+  for (const post of rows) {
+    const id = String(post.id ?? post.tid ?? '')
+    if (id && seen.has(id)) continue
+    if (id) seen.add(id)
+    fresh.push(post)
+  }
+  if (rows.length && !fresh.length) {
+    // A repeated page is not an end marker. Let the user retry the same
+    // cursor, without allowing the scroll handler to spin in a loop.
+    return {...previous, retry: true, more: true}
+  }
+  return {
+    posts: previous.posts.concat(fresh).sort((a, b) => b.createTime - a.createTime),
+    offset: previous.offset + rows.length,
+    more: rows.length >= limit,
+    retry: false,
+  }
+}

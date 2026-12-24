@@ -121,6 +121,28 @@ def chat_main(source):
         "this.removeThumbnailCacheFile(n,a,r),a)}collectHardlinkLookupMd5s",
         "a)}collectHardlinkLookupMd5s",
     )
+    # Share the installed application's existing, configured local reader.
+    # Keep configuration and decoding inside the image service. No additional
+    # credentials, key search, alternate settings, IPC, or filesystem scans.
+    pos = source.index("let p=this.getConfiguredImageKeys()", source.index("async decryptImageInternal("))
+    stop = source.index("if(!this.isOperationCurrent(r))", pos)
+    reader = source[pos:stop]
+    reader = replace(reader, "return this.emitDecryptProgress(", "return e&&this.emitDecryptProgress(")
+    reader = replace(reader, "this.logInfo(", "e&&this.logInfo(")
+    reader = replace(reader, "),this.emitDecryptProgress(", "),e&&this.emitDecryptProgress(")
+    reader = replace(
+        reader, "let y=await this.tryDecryptDatWithNative(", "const image=await this.tryDecryptDatWithNative("
+    )
+    source = (
+        source[:pos] + "const loaded=await this.readConfiguredPicture(c,e,n);"
+        "if(loaded.failureKind)return loaded;let y=loaded.image;" + source[stop:]
+    )
+    source = replace(
+        source,
+        "async tryDecryptDatWithNative(e,t,n){",
+        "async readConfiguredPicture(c,e,n){" + reader + "return {image}}"
+        "async tryDecryptDatWithNative(e,t,n){",
+    )
     return source + helper("chat-files") + helper("chat-frame")
 
 
@@ -225,6 +247,24 @@ def moments_main(source):
         "(this.getSnsCacheDir(),`${n}${r}`)}migrateLegacyCacheFile",
         "(folder||this.getSnsCacheDir(),`${n}${r}`)}migrateLegacyCacheFile",
     )
+    source = replace(
+        source,
+        "getMediaCheckPage(size,offset){",
+        """async readSnsPhoto(file,account){
+          const context=oD.createOperationContext();
+          if(!context.accountDir||!oD.isOperationCurrent(context))return null;
+          if(await require('node:fs/promises').realpath(context.accountDir)!==account||
+              !oD.isOperationCurrent(context))return null;
+          const loaded=await oD.readConfiguredPicture(file);
+          return oD.isOperationCurrent(context)?loaded?.image?.data:null;
+        }getMediaCheckPage(size,offset){""",
+    )
+    source = replace(
+        source,
+        "let i=await this.fetchAndDecryptImage(e,t,previousKey);if(i.success)",
+        "let i=await momentsMatchedPhoto(this,e,$A).catch(()=>null)||"
+        "await this.fetchAndDecryptImage(e,t,previousKey);if(i.success)",
+    )
     # Keep the existing image and video handlers. Only change transport,
     # resource cleanup and filesystem writes.
     source = section(
@@ -286,6 +326,7 @@ def moments_main(source):
         + helper("moments-sample")
         + helper("moments-cache")
         + helper("moments-copies")
+        + helper("moments-photos")
         + helper("moments-references")
     )
 

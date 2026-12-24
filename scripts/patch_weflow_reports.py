@@ -122,14 +122,39 @@ def patch_dialog(source):
     source = once(source, "Z=20,te=50,ne=15", "Z=20,te=100,ne=15")
     source = once(source, "e.likes.join(`、`)", "e.likes.map(momentLikeName).join(`、`)")
     source = once(source, "`${x}-${e.name}`", "`${x}-${e.key}`")
-    source = once(source, "if(z.current)return;z.current=!0", "if(z.current&&!n)return;z.current=!0")
+    source = once(
+        source, "(0,C.useEffect)(()=>{R.current=s},[s]);let J=",
+        "const cursor=(0,C.useRef)(0),paused=(0,C.useRef)(false),"
+        "[pageFailed,setPageFailed]=(0,C.useState)(false);let J=",
+    )
     source = section(
         source,
-        "let t;!n&&R.current.length>0",
-        "if(r!==B.current)return;",
-        "let i=await window.electronAPI.sns.getTimeline(Z,n?0:R.current.length,[e.username],``);",
+        "if(z.current)return;z.current=!0",
+        ",X=(0,C.useCallback)(async e=>{let t=++V.current",
+        """if(z.current&&!n)return;
+        z.current=true;
+        if(n){cursor.current=0;R.current=[];u(true);f(false);g(false)}
+        else f(true);
+        paused.current=false;setPageFailed(false);
+        const r=++B.current;
+        try {
+          const page=await window.electronAPI.sns.getTimeline(Z,cursor.current,[e.username],"");
+          if(r!==B.current)return;
+          if(!page?.success||!Array.isArray(page.timeline))throw Error();
+          const result=mergeMomentsPage({posts:R.current,offset:cursor.current},page.timeline,Z);
+          cursor.current=result.offset;R.current=result.posts;paused.current=result.retry;
+          c(result.posts);g(result.more);setPageFailed(result.retry);
+        }catch{
+          if(r===B.current){paused.current=true;setPageFailed(true);g(true)}
+        }finally{
+          if(r===B.current){z.current=false;u(false);f(false)}
+        }},[])""",
     )
-    source = once(source, "a.length<Z&&g(!1)", "(a.length<Z||!s.length)&&g(!1)")
+    source = once(source, "t.scrollHeight-t.scrollTop-t.clientHeight<=160&&$()",
+                         "!paused.current&&t.scrollHeight-t.scrollTop-t.clientHeight<=160&&$()")
+    source = once(source, "!l&&s.length===0&&", "!l&&!pageFailed&&s.length===0&&")
+    source = once(source, "children:d?`正在加载...`:`加载更多`",
+                         "children:d?'正在加载...':pageFailed?'重试加载':'加载更多'")
     source = section(
         source,
         "let e=[],r,a=!0;for(;a;){let o=await window.electronAPI.sns.getTimeline",

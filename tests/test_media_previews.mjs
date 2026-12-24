@@ -12,7 +12,7 @@ import vm from 'node:vm'
 
 function helpers(api = {}) {
   const context = { Buffer, require: createRequire(import.meta.url), URL, AbortSignal, AbortController, setTimeout, clearTimeout, window: { electronAPI: api } }
-  for (const name of ['chat-files', 'chat-preview', 'moments-check', 'moments-preview', 'moments-cache', 'moments-transport', 'moments-sample', 'moments-references', 'moments-copies']) {
+  for (const name of ['chat-files', 'chat-preview', 'moments-check', 'moments-preview', 'moments-cache', 'moments-transport', 'moments-sample', 'moments-references', 'moments-copies', 'moments-photos']) {
     const file = new URL('../scripts/report/' + name + '.js', import.meta.url)
     vm.runInNewContext(readFileSync(file, 'utf8'), context)
   }
@@ -470,4 +470,74 @@ test('media-only scans omit comments and original diagnostics include separate b
   const failure = await snsRequestMedia('cover', 'source', null, null, () => false, ['backup'])
   assert.match(failure.detail, /封面 HTTP 404.*备用封面 HTTP 410.*原文件 HTTP 404/)
   assert.doesNotMatch(failure.detail, /private/)
+})
+
+test('WeChat photo previews stay in the active account and never bulk-write the image library', async t => {
+  const {input, target, service, sender, scan, helpersApi} = await copyFixture(t)
+  const photo = input.replace('/Video/', '/Img/').replace('.mp4', '')
+  await mkdir(dirname(photo), {recursive: true})
+  await writeFile(photo, Buffer.alloc(24, 1))
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+  const hash = createHash('md5').update(bytes).digest('hex')
+  const addr = 'https://mmsns.qpic.cn/photo'
+  const xml = '<mediaList><media><url md5="' + hash + '">' + addr + '</url></media></mediaList>'
+  const jpeg = target.replace('.mp4', '.jpg')
+  let reads = 0
+  let loaded = bytes
+  service.getTimeline = async () => ({success: true, timeline: [
+    {id: '2', rawXml: xml, media: [{url: addr}]},
+  ]})
+  service.getCacheFilePath = () => jpeg
+  service.isValidImageBuffer = data => data.length > 12
+  service.readSnsPhoto = async (file, account) => {
+    assert.equal(file, photo)
+    assert.equal(account, service.configService.getAccountDir())
+    reads++
+    return loaded
+  }
+  const {momentsMatchedPhoto} = helpersApi
+  const open = () => momentsMatchedPhoto(service, addr, () => 'image/png')
+  assert.equal((await scan(sender, 'start')).done, true)
+  assert.equal(reads, 0)
+  await scan(sender, 'copies')
+  assert.equal(await open(), null)
+  const result = await scan(sender, 'next')
+  assert.equal(result.copies.photosChecked, 1)
+  assert.equal(result.copies.photosMatched, 1)
+  assert.equal(existsSync(jpeg), false)
+  assert.equal(reads, 1)
+  assert.doesNotMatch(JSON.stringify(result), /qpic|cache\/|photo\.jpg|[0-9a-f]{32}|base64/)
+  assert.equal((await open()).data, bytes)
+  assert.equal(reads, 2)
+  loaded = Buffer.alloc(30)
+  assert.equal(await open(), null)
+  service.getContactCacheScope = () => 'another'
+  loaded = bytes
+  assert.equal(await open(), null)
+  assert.equal(reads, 3)
+  assert.equal(existsSync(jpeg), false)
+})
+
+test('a photo lookup rejects a sibling cache, symlinks, stale results and other accounts', async t => {
+  const {input, service, helpersApi} = await copyFixture(t)
+  const photo = input.replace('/Video/', '/Img/').replace('.mp4', '')
+  await mkdir(dirname(photo), {recursive: true})
+  await writeFile(photo, Buffer.alloc(19))
+  const link = join(dirname(photo), other.slice(2))
+  await symlink(photo, link)
+  const {momentsReadAccountPhoto} = helpersApi
+  let current = true
+  let count = 0
+  service.isValidImageBuffer = () => true
+  service.readSnsPhoto = async () => {count++; current = false; return Buffer.alloc(24)}
+  const run = file => momentsReadAccountPhoto(service, file, () => current)
+  assert.equal(await run(input), null)
+  assert.equal(await run(link), null)
+  const account = service.configService.getAccountDir()
+  service.configService.getAccountDir = () => dirname(account)
+  assert.equal(await run(photo), null)
+  assert.equal(count, 0)
+  service.configService.getAccountDir = () => account
+  assert.equal(await run(photo), null)
+  assert.equal(count, 1)
 })
