@@ -1,0 +1,168 @@
+"""Media fixes for the pinned desktop app. All edits run on staged payloads."""
+
+from pathlib import Path
+
+HELPERS = Path(__file__).parent / "report"
+CHAT = "dist/assets/ChatPage-CJsbIWhI.js"
+DIGESTS = {CHAT: "89b4f10889dac41bcd923586a2e2f1770e486831dd40031b65d1faa15825d238"}
+
+
+def replace(source, marker, replacement):
+    if source.count(marker) != 1:
+        raise ValueError("Unexpected media bundle near " + repr(marker[:95]))
+    return source.replace(marker, replacement, 1)
+
+
+def section(source, start, stop, new):
+    if source.count(start) != 1:
+        raise ValueError("Unexpected media section near " + repr(start))
+    i = source.index(start)
+    return source[:i] + new + source[source.index(stop, i):]
+
+
+def helper(name):
+    return "\n" + (HELPERS / (name + ".js")).read_text()
+
+
+def chat_main(source):
+    source = replace(
+        source,
+        "else if(c===3&&s){let e=this.parseImageInfo(s);y=e.md5,",
+        "else if(c===3){let e=this.parseImageInfo(s||'');"
+        "y=e.md5||chatDatName(this.getRowField(i,['image_md5','imageMd5'])),",
+    )
+    source = replace(
+        source, "parseImageDatNameFromRow(e){let t=",
+        """parseImageDatNameFromRow(e){
+        for(const field of ['image_dat_name','imageDatName','image_path','imagePath']){
+          const id=chatDatName(e?.[field]);if(id)return id;
+        }
+        let t=""",
+    )
+    source = section(
+        source, "let i=Buffer.from(r).toString(`utf-8`),a=/([0-9a-fA-F]{8,})",
+        "}parseVideoFileNameFromRow(", "return chatDatName(Buffer.from(r).toString('utf8'),true)",
+    )
+    source = replace(
+        source, "if(!c)return this.logError(`未找到DAT文件`",
+        "return await chatReadVariants(this,e,r,c,async(c,alternate)=>{"
+        "if(!c)return this.logError(`未找到DAT文件`",
+    )
+    source = replace(
+        source, "let d=!!(e.force&&!u),f=this.findCachedOutputByDatPath(c,e.sessionId,d,r);",
+        "let d=!!(e.force&&!u&&!alternate),f=this.findCachedOutputByDatPath(c,e.sessionId,d,r);",
+    )
+    source = replace(
+        source,
+        "this.removeDuplicateCacheCandidates(c,e.sessionId,w,r),this.cacheResolvedPaths(e,n,w,r)",
+        "alternate||this.removeDuplicateCacheCandidates(c,e.sessionId,w,r),this.cacheResolvedPaths(e,n,w,r)",
+    )
+    source = replace(
+        source,
+        "localPath:k,isThumb:D})}catch(t){return this.logError(`解密失败`",
+        "localPath:k,isThumb:D})})}catch(t){return this.logError(`解密失败`",
+    )
+    source = replace(
+        source, "if(g&&Date.now()-g<this.datNameScanMissTtlMs)return null;",
+        "if(!o?.refreshMiss&&g&&Date.now()-g<this.datNameScanMissTtlMs)return null;",
+    )
+    begin = source.index("async decryptImageInternal(e,n,r){")
+    end = source.index("return await chatReadVariants(", begin)
+    segment = source[begin:end]
+    if segment.count("skipResolvedCache:!1") != 3:
+        raise ValueError("Image resolution logic changed")
+    source = source[:begin] + segment.replace(
+        "skipResolvedCache:!1", "skipResolvedCache:!1,refreshMiss:e.force===true"
+    ) + source[end:]
+    source = replace(
+        source, "return!l.success||!l.localPath?{success:!1,error:l.error||`图片解密失败`}",
+        "return!l.success||!l.localPath?{success:!1,error:l.error||`图片解密失败`,failureKind:l.failureKind}",
+    )
+    source = replace(
+        source, "l.localPath.startsWith(`file://`)?l.localPath.replace(/^file:\\/\\//,``):l.localPath",
+        "l.localPath.startsWith(`file://`)?require('node:url').fileURLToPath(l.localPath):l.localPath",
+    )
+    # Keep sensitive values out of diagnostic output, including when users opt into logs.
+    source = replace(source, "{datPath:c,xorKey:h,hasAesKey:!!_}", "{hasAesKey:!!_}")
+    return source + helper("chat-files")
+
+
+def chat_view(source):
+    source = replace(
+        source, "dt.current=!0,n||(ze(!0),P(!1));try{if(t.imageMd5||t.imageDatName){",
+        """dt.current=!0;n||(ze(true),P(false),Le(undefined),F(undefined));
+        const failed=(result)=>{
+          if(!n){const [title,detail]=chatImageFailure(result);P(true);Le(title);F(detail)}
+          return {success:false}
+        };
+        let original;
+        try{if(t.imageMd5||t.imageDatName){""",
+    )
+    source = section(
+        source,
+        ":(n||(P(!0),F(`路径无效`),Le(`decrypt_failed`)),{success:!1})}else!n&&i.error",
+        "let i=await window.electronAPI.chat.getImageData(",
+        """:failed({failureKind:'invalid'})}
+        original=i;
+        if(!chatNeedsMessageLookup(i))return failed(i)
+        }""",
+    )
+    source = section(
+        source,
+        "n||(P(!0),F(`图片数据获取失败`),Le(`not_found`))",
+        "finally{n||ze(!1),dt.current=!1}",
+        "return failed(i?.error?i:original)}catch{return failed(original)}",
+    )
+    source = replace(
+        source, "children:N?`解密失败`:`图片未解密`",
+        "children:N?Ie||'图片无法显示':'点击加载图片'",
+    )
+    source = replace(
+        source, "onError:()=>{tt.current=null,Ve(!1),P(!0),cn()}",
+        """onError:()=>{tt.current=null;Ve(false);Bc.delete(k);P(true);
+        Le('图片无法显示');F('缓存失效或格式不支持');cn()}""",
+    )
+    source = section(
+        source, "console.info(`[UI] image decrypt click (force HD)`", "dn(!0)},[t.imageDatName", "",
+    )
+    source = replace(
+        source, "if(!S||A||!t.imageMd5&&!t.imageDatName)return;let e=Ze.current;",
+        "if(!S||A||(!t.imageMd5&&!t.imageDatName&&!t.localId))return;let e=Ze.current;",
+    )
+    source = replace(
+        source, "!S||!st||A||Re||!t.imageMd5&&!t.imageDatName||at.current||(at.current=!0,",
+        "!S||!st||A||Re||!t.imageMd5&&!t.imageDatName&&!t.localId||at.current===k||(at.current=k,",
+    )
+    return source + helper("chat-preview")
+
+
+
+def moments_main(source):
+    source = replace(source, "r.ipcMain.handle(`sns:getTimeline`,",
+        "r.ipcMain.handle('sns:checkMedia', ((check)=>(event,action)=>check(event.sender,action))"
+        "(makeMomentsChecker(oj,ej))),r.ipcMain.handle(`sns:getTimeline`,")
+    source = replace(source, "console.error(`[SnsService] 图片解密失败: 原始mime=${c}, 解密后mime=${l}, key=${n}`)",
+        "console.error('[SnsService] 无法识别图片格式')")
+    return source + helper("moments-check")
+
+
+def moments_preload(source):
+    return replace(source, "sns:{getTimeline:", "sns:{checkMedia:action=>e.ipcRenderer.invoke('sns:checkMedia',action),getTimeline:")
+
+
+def moments_view(source):
+    source = section(source, "async function snsRequestMedia(", "var y=n(`heart`", "")
+    source = replace(source, "badPoster=(0,C.useRef)(null),F=",
+        "explanation=(0,C.useRef)(''),badPoster=(0,C.useRef)(null),F=")
+    source = replace(source, "R=result=>{momentsRetryable(result)",
+        "R=result=>{explanation.current=result?.detail||momentsStage(result);momentsRetryable(result)")
+    source = replace(source, 'title:i+"，点击重试",',
+        """title:(explanation.current||i)+"，点击重试","aria-description":explanation.current,""")
+    return source
+
+
+def feed_view(source):
+    source = replace(source, "className:`header-actions`,children:[(0,x.jsxs)(`div`,{className:`jump-calendar-anchor`",
+        "className:`header-actions`,children:[(0,x.jsx)(MomentsCheckButton,{}),"
+        "(0,x.jsxs)(`div`,{className:`jump-calendar-anchor`")
+    return source + helper("moments-check-view")

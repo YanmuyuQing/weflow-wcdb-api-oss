@@ -1,6 +1,6 @@
 # WeFlow 6.3.1 朋友圈、年度报告及 macOS 窗口回归检查
 
-本目录的 JavaScript 和 CSS 由 `scripts/patch_weflow_reports.py` 嵌入本机应用的副本。脚本检查应用版本、ASAR 头、11 个目标资源的 SHA-256 和匹配位置。它只支持前序修复完成后的特定 6.3.1 构建。遇到不同构建时，需要重新核对宿主代码和接口。
+本目录的 JavaScript 和 CSS 由 `scripts/patch_weflow_reports.py` 嵌入本机应用的副本。脚本检查应用版本、ASAR 头、12 个目标资源的 SHA-256 和匹配位置。它只支持前序修复完成后的特定 6.3.1 构建。遇到不同构建时，需要重新核对宿主代码和接口。
 
 ## 数据口径
 
@@ -10,6 +10,12 @@
 - 年度收到和送出的赞按本机可识别账号及动态的发布时间统计，排除自赞。总次数单独累计，不受前十名限制。未同步到本机的记录不在统计范围内。
 - 私聊月份使用 1 到 12。通用汇总继续按年月分组。年度热力图从周一开始，凌晨时段为本地时间 0 时至 6 时前。
 - 一小时以上的空档（严格大于 3600 秒）开始一次新对话。统计对方发言后本人首次回复的用时，排除同秒和超过一小时的回复。连续天数按本地日历计算。
+
+## 图片与预览
+
+- 聊天图片优先使用原有索引。识别消息记录和附件文件名中的 32 位文件标识，读取失败时检查当前账号、会话和月份中同标识的普通图、气泡图及缩略图。沿用现有图片服务，拒绝通过不可信路径、符号链接或相近的发送时间拼接回退文件。
+- 朋友圈工具栏的“检查媒体”按页核对可见动态的媒体地址与缓存文件名。该操作不会读取图片内容或联网。关闭面板即停止，切换账号后旧结果无效。缓存命中仅表示存在记录，媒体能否显示需要单独打开确认。
+- 加载失败的预览会区分封面与原文件的状态。界面只展示允许的分类和 HTTP 状态码，隐藏原始错误、访问参数和文件路径。
 
 ## macOS 窗口
 
@@ -23,7 +29,7 @@
 cp deps/macos/universal/libWCDB.dylib build-macos/
 export WEFLOW_API_LIB="$PWD/build-macos/libwcdb_api.dylib"
 python3 tests/test_sns_media_parser.py
-node --test tests/test_moments_ranking.mjs tests/test_macos_windows.mjs
+node --test tests/test_moments_ranking.mjs tests/test_macos_windows.mjs tests/test_media_previews.mjs
 python3 -m unittest discover -s tests -p 'test_*.py'
 TZ=America/New_York python3 tests/test_report_integration.py
 TZ=Asia/Kathmandu python3 tests/test_report_integration.py

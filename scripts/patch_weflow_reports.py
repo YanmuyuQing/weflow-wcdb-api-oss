@@ -10,6 +10,7 @@ import json
 from pathlib import Path
 
 import patch_weflow_macos as macos
+import patch_weflow_media as media
 from patch_weflow_sns_thumbnail_urls import sha256, stage_resized_entries
 
 HELPERS = Path(__file__).parent / "report"
@@ -23,6 +24,7 @@ VIEW = "dist/assets/AnnualReportWindow-DsU1vrIE.js"
 STYLE = "dist/assets/AnnualReportWindow-C_fkFdKM.css"
 DIGESTS = {
     **macos.DIGESTS,
+    **media.DIGESTS,
     PRELOAD: "00cb0643aaceb71da0a6176de8e7eadaf36c109d11ae0ddec4ab548ad37b6440",
     DB_WORKER: "78def51be80b435cb775c9b940d6679c76ad6c81bf5427f069556f76bcaca961",
     FEED: "0844534b23c612ebb0acdc23faf9834f6aeb38027ccaa99e56adac6e3d1bc6a8",
@@ -210,7 +212,7 @@ def patch_preview(source):
         }}""",
     )
     source = once(source, "children:`加载失败，点击重试`", 'children:i+"，点击重试"')
-    return source + "\n" + (HELPERS / "moments-preview.js").read_text()
+    return media.moments_view(source) + media.helper("moments-preview")
 
 
 def patch_rank_transport(source, entry):
@@ -520,19 +522,25 @@ def patch(payload, entry):
         raise ValueError(f"Unrecognized 6.3.1 entry: {entry}")
     source = payload.decode()
     if entry == FEED:
-        source = patch_feed(source)
+        source = media.feed_view(patch_feed(source))
+    elif entry == media.CHAT:
+        source = media.chat_view(source)
     elif entry == DIALOG:
         source = patch_preview(patch_dialog(source))
     elif entry in (MAIN, WORKER):
         source = patch_worker(source, entry == MAIN)
         if entry == MAIN:
             source = macos.patch_main(patch_rank_transport(source, entry))
+            source = media.moments_main(media.chat_main(source))
     elif entry in (PRELOAD, DB_WORKER):
         source = patch_rank_transport(source, entry)
+        if entry == PRELOAD:
+            source = media.moments_preload(source)
     elif entry == macos.SHELL:
         source = macos.patch_shell(source)
     elif entry == macos.SHELL_CSS:
         source += "\n" + (HELPERS / "macos.css").read_text()
+        source += "\n" + (HELPERS / "moments-check.css").read_text()
     elif entry == macos.DUAL:
         source = macos.patch_back_button(source)
     elif entry == VIEW:
