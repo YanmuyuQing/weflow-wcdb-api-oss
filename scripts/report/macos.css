@@ -1,0 +1,135 @@
+/* Leave room for AppKit, including when the web content is zoomed out. */
+:root[data-weflow-mac] {
+  --mac-controls-inset: max(88px, env(titlebar-area-x, 88px));
+  --mac-toolbar-type: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif;
+}
+
+:root[data-weflow-mac] .app-container { border: 0 }
+:root[data-weflow-mac] .title-bar {
+  padding-inline: var(--mac-controls-inset) 16px;
+  font-family: var(--mac-toolbar-type);
+  user-select: none;
+  app-region: drag;
+}
+:root[data-weflow-mac] .title-brand { min-width: 0; flex-shrink: 1 }
+:root[data-weflow-mac] .title-logo { display: none }
+:root[data-weflow-mac] .title-brand .titles {
+  color: var(--text-primary);
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: normal;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+:root[data-weflow-mac] .title-sidebar-toggle {
+  order: -1;
+  flex: none;
+  color: var(--text-secondary);
+  border-radius: 9px;
+  app-region: no-drag;
+}
+:root[data-weflow-mac] .title-sidebar-toggle svg { width: 18px; height: 18px }
+:root[data-weflow-mac] .title-sidebar-toggle:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+:root[data-weflow-mac] :is(.title-sidebar-toggle,.top-controls .close-btn,.error-reference-window-close):focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
+:root[data-weflow-mac] .title-bar button { app-region: no-drag }
+:root[data-weflow-mac] .title-custom-controls { min-width: 0; flex-shrink: 1 }
+:root[data-weflow-mac] .image-controls { padding-left: 0 }
+:root[data-weflow-mac] .video-window-container .title-bar { padding-right: 16px }
+:root[data-weflow-mac] .agreement-titlebar { padding-inline: var(--mac-controls-inset) }
+:root[data-weflow-mac] .error-reference-titlebar { padding-left: var(--mac-controls-inset) }
+/* A modal sheet can suppress the native close button. Keep a Done action. */
+:root[data-weflow-mac] .error-reference-window-close {
+  width: auto;
+  padding-inline: 12px;
+  font: 500 13px var(--mac-toolbar-type);
+  color: var(--primary);
+}
+:root[data-weflow-mac] .error-reference-window-close span { display: none }
+:root[data-weflow-mac] .error-reference-window-close::after { content: "完成" }
+
+/* The account setup card now fills its native window rather than floating
+   inside an invisible border, which would put the controls outside the card. */
+:root[data-weflow-mac] .welcome-page.is-standalone .welcome-container {
+  width: 100vw;
+  height: 100vh;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  animation: none;
+}
+:root[data-weflow-mac] .welcome-page.is-standalone .window-controls { display: none }
+:root[data-weflow-mac] .welcome-page.is-standalone .welcome-sidebar { padding-top: 52px }
+
+:root[data-weflow-mac] .chat-page.standalone.session-only .message-area .message-header {
+  padding-inline: var(--mac-controls-inset) 16px;
+  flex-wrap: wrap;
+}
+:root[data-weflow-mac] .chat-page.standalone.session-only .message-area .message-header .header-actions {
+  max-width: 100%;
+  flex-wrap: wrap;
+  gap: 3px;
+}
+:root[data-weflow-mac] .chat-page.standalone.session-only .header-info { min-width: 0 }
+:root[data-weflow-mac] .chat-page.standalone.session-only .header-info h3 {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+:root[data-weflow-mac] .annual-report-window .top-controls {
+  justify-content: flex-start;
+  padding-left: var(--mac-controls-inset);
+  height: 48px;
+  app-region: drag;
+}
+:root[data-weflow-mac] .annual-report-window .top-controls .close-btn {
+  width: auto;
+  height: 28px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: 500 13px var(--mac-toolbar-type);
+  border-radius: 14px;
+  app-region: no-drag;
+}
+:root[data-weflow-mac] .annual-report-window .top-controls .close-btn::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-left: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg);
+}
+@media (max-width: 680px) {
+  :root[data-weflow-mac] .chat-page.standalone.session-only .message-area .message-header {
+    padding: 6px 14px 10px;
+    height: auto;
+    row-gap: 4px;
+  }
+  :root[data-weflow-mac] .chat-page.standalone.session-only .message-header .session-avatar {
+    margin-left: calc(var(--mac-controls-inset) - 14px);
+  }
+  :root[data-weflow-mac] .chat-page.standalone.session-only .message-header .header-actions {
+    flex: 1 0 100%;
+    justify-content: space-between;
+  }
+  :root[data-weflow-mac] .image-window-container .title-brand { display: none }
+  :root[data-weflow-mac] .image-window-container .image-controls { gap: 3px }
+  :root[data-weflow-mac] .image-window-container .image-controls .divider { display: none }
+  :root[data-weflow-mac] .image-window-container .image-controls button { padding: 4px }
+  :root[data-weflow-mac] .image-window-container .image-controls .live-play-btn span { display: none }
+}
+@media (prefers-reduced-motion: reduce) {
+  :root[data-weflow-mac] :is(.title-sidebar-toggle,.top-controls .close-btn) {
+    transition: none;
+    transform: none;
+  }
+}

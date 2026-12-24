@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "annual_extras.hpp"
 
 namespace weflow {
 
@@ -186,7 +187,7 @@ WCDB_API int32_t wcdb_get_session_message_type_stats(
     }
 }
 
-WCDB_API int32_t wcdb_get_aggregate_stats(
+static int32_t AggregateStats(bool annual,
     int64_t handle, const char* sessionIdsJson, int32_t begin, int32_t end, char** outJson) {
     if (!sessionIdsJson || !outJson) return -1;
     *outJson = nullptr;
@@ -195,12 +196,8 @@ WCDB_API int32_t wcdb_get_aggregate_stats(
 
     try {
         std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
-        auto sessionIds = weflow::ParseJsonStringArray(sessionIdsJson);
-        if (sessionIds.empty() && sessionIdsJson[0] != '[') {
-            sessionIds.emplace_back(sessionIdsJson);
-        }
-
-        if (sessionIds.empty() && ctx->session_db) {
+        auto sessionIds = weflow::report::Identifiers(sessionIdsJson);
+        if (!annual && sessionIds.empty() && ctx->session_db) {
             WCDB::Handle sh = ctx->session_db->getHandle();
             WCDB::Statement ss = weflow::MakeRawStatement("SELECT username FROM SessionTable");
             if (sh.prepare(ss)) {
@@ -215,8 +212,8 @@ WCDB_API int32_t wcdb_get_aggregate_stats(
         int64_t total = 0, sent = 0, received = 0;
         int64_t minTs = 0, maxTs = 0;
         std::map<int64_t, int64_t> typeCounts;
-        std::map<std::string, int64_t> hourly;
-        std::map<std::string, int64_t> weekday;
+        std::map<int, int64_t> hourly;
+        std::map<int, int64_t> weekday;
         std::map<std::string, int64_t> daily;
         std::map<std::string, int64_t> monthly;
         std::map<int64_t, std::string> idMap;
@@ -231,73 +228,56 @@ WCDB_API int32_t wcdb_get_aggregate_stats(
         };
         std::map<std::string, SessionAgg> sessionAggs;
 
+        std::set<const weflow::MessageDbMeta*> mapped;
+        weflow::report::Calendar calendar;
+        std::map<std::string, int64_t> sentDaily;
         for (const auto& sessionId : sessionIds) {
             auto tables = weflow::ResolveSessionMessageTables(*ctx, sessionId);
             auto& sAgg = sessionAggs[sessionId];
-
             for (const auto& [meta, tbl] : tables) {
-                if (meta) {
-                    for (const auto& [id, name] : meta->id_to_username) {
-                        idMap[id] = name;
-                    }
+                if (mapped.insert(meta.get()).second) {
+                    for (const auto& [id, name] : meta->id_to_username) idMap[id] = name;
                 }
-                std::string isSend = weflow::BuildIsSendExpr(meta, ctx->my_wxid);
-                std::ostringstream sql;
-                sql << "SELECT local_type, " << isSend << " AS is_sent, "
-                    << "strftime('%H', create_time, 'unixepoch', 'localtime') AS hr, "
-                    << "strftime('%w', create_time, 'unixepoch', 'localtime') AS wd, "
-                    << "strftime('%Y-%m-%d', create_time, 'unixepoch', 'localtime') AS dy, "
-                    << "strftime('%Y-%m', create_time, 'unixepoch', 'localtime') AS mo, "
-                    << "real_sender_id, COUNT(*), MIN(create_time), MAX(create_time) "
-                    << "FROM " << tbl << " WHERE 1=1";
-                if (begin > 0) sql << " AND create_time >= " << begin;
-                if (end > 0) sql << " AND create_time <= " << end;
-                sql << " GROUP BY local_type, is_sent, hr, wd, dy, mo, real_sender_id";
-
-                WCDB::Handle dbHandle = meta->db->getHandle();
-                WCDB::Statement stmt = weflow::MakeRawStatement(sql.str());
-                if (dbHandle.prepare(stmt)) {
-                    while (dbHandle.step()) {
-                        int64_t lt = dbHandle.getValue(0).intValue();
-                        int64_t isSent = dbHandle.getValue(1).intValue();
-                        std::string hr = dbHandle.getValue(2).isNull() ? "" : static_cast<std::string>(dbHandle.getValue(2).textValue());
-                        std::string wd = dbHandle.getValue(3).isNull() ? "" : static_cast<std::string>(dbHandle.getValue(3).textValue());
-                        std::string dy = dbHandle.getValue(4).isNull() ? "" : static_cast<std::string>(dbHandle.getValue(4).textValue());
-                        std::string mo = dbHandle.getValue(5).isNull() ? "" : static_cast<std::string>(dbHandle.getValue(5).textValue());
-                        int64_t senderId = dbHandle.getValue(6).intValue();
-                        int64_t cnt = dbHandle.getValue(7).intValue();
-                        int64_t mn = dbHandle.getValue(8).intValue();
-                        int64_t mx = dbHandle.getValue(9).intValue();
-
-                        total += cnt;
-                        if (isSent) sent += cnt; else received += cnt;
-                        typeCounts[lt] += cnt;
-
-                        if (!hr.empty()) hourly[hr] += cnt;
-                        if (!wd.empty()) weekday[wd] += cnt;
-                        if (!dy.empty()) daily[dy] += cnt;
-                        if (!mo.empty()) {
-                            monthly[mo] += cnt;
-                            sAgg.monthly[mo] += cnt;
-                        }
-
-                        sAgg.total += cnt;
-                        if (isSent) sAgg.sent += cnt; else sAgg.received += cnt;
-                        if (mx > sAgg.lastTime) sAgg.lastTime = mx;
-
-                        std::string senderStr = std::to_string(senderId);
-                        if (meta) {
-                            auto it = meta->id_to_username.find(senderId);
-                            if (it != meta->id_to_username.end()) senderStr = it->second;
-                        }
-                        sAgg.senders[senderStr] += cnt;
-
-                        if (minTs == 0 || (mn > 0 && mn < minTs)) minTs = mn;
-                        if (mx > maxTs) maxTs = mx;
+                // No GROUP BY temp table or repeated strftime conversions. Resolve
+                // sender IDs before combining shards, where rowids can differ.
+                std::string sql = "SELECT create_time, local_type, real_sender_id, " +
+                    weflow::BuildIsSendExpr(meta, ctx->my_wxid) + " FROM " + tbl +
+                    weflow::report::TimeFilter(begin, end);
+                auto db = meta->db->getHandle();
+                weflow::report::Prepare(db, sql);
+                std::unordered_map<int64_t, int64_t> senders;
+                while (weflow::report::Next(db)) {
+                    int64_t ts = db.getValue(0).intValue();
+                    calendar.update(ts);
+                    ++typeCounts[db.getValue(1).intValue()];
+                    ++senders[db.getValue(2).intValue()];
+                    if (db.getValue(3).intValue()) {
+                        ++sent;
+                        ++sAgg.sent;
+                        ++sentDaily[calendar.day];
+                    } else {
+                        ++received;
+                        ++sAgg.received;
                     }
-                    dbHandle.finalize();
+                    ++total;
+                    ++sAgg.total;
+                    ++hourly[calendar.hour];
+                    ++weekday[calendar.weekday];
+                    ++daily[calendar.day];
+                    ++monthly[calendar.yearMonth];
+                    // AnnualReportWorker indexes the per-contact map with 1..12.
+                    ++sAgg.monthly[annual ? calendar.month : calendar.yearMonth];
+                    sAgg.lastTime = std::max(sAgg.lastTime, ts);
+                    if (minTs == 0 || ts < minTs) minTs = ts;
+                    maxTs = std::max(ts, maxTs);
+                }
+                db.finalize();
+                for (const auto& [id, count] : senders) {
+                    auto it = meta->id_to_username.find(id);
+                    sAgg.senders[it == meta->id_to_username.end() ? std::to_string(id) : it->second] += count;
                 }
             }
+            if (annual && sAgg.total == 0) sessionAggs.erase(sessionId);
         }
 
         std::ostringstream oss;
@@ -320,18 +300,25 @@ WCDB_API int32_t wcdb_get_aggregate_stats(
         for (const auto& [h, cnt] : hourly) {
             if (!first) oss << ",";
             first = false;
-            oss << "\"" << weflow::EscapeJson(h) << "\":" << cnt;
+            oss << "\"" << h << "\":" << cnt;
         }
         oss << "},\"weekday\":{";
         first = true;
         for (const auto& [w, cnt] : weekday) {
             if (!first) oss << ",";
             first = false;
-            oss << "\"" << weflow::EscapeJson(w) << "\":" << cnt;
+            oss << "\"" << w << "\":" << cnt;
         }
         oss << "},\"daily\":{";
         first = true;
         for (const auto& [d, cnt] : daily) {
+            if (!first) oss << ",";
+            first = false;
+            oss << "\"" << weflow::EscapeJson(d) << "\":" << cnt;
+        }
+        oss << "},\"sentDaily\":{";
+        first = true;
+        for (const auto& [d, cnt] : sentDaily) {
             if (!first) oss << ",";
             first = false;
             oss << "\"" << weflow::EscapeJson(d) << "\":" << cnt;
@@ -384,6 +371,11 @@ WCDB_API int32_t wcdb_get_aggregate_stats(
     }
 }
 
+WCDB_API int32_t wcdb_get_aggregate_stats(
+    int64_t handle, const char* sessionIdsJson, int32_t begin, int32_t end, char** outJson) {
+    return AggregateStats(false, handle, sessionIdsJson, begin, end, outJson);
+}
+
 WCDB_API int32_t wcdb_get_global_message_type_counts(int64_t handle, char** outJson) {
     if (!outJson) return -1;
     *outJson = nullptr;
@@ -427,7 +419,7 @@ WCDB_API int32_t wcdb_get_global_message_type_counts(int64_t handle, char** outJ
     }
 }
 
-WCDB_API int32_t wcdb_get_available_years(int64_t handle, const char* /*sessionIdsJson*/, char** outJson) {
+WCDB_API int32_t wcdb_get_available_years(int64_t handle, const char* sessionIdsJson, char** outJson) {
     if (!outJson) return -1;
     *outJson = nullptr;
     auto ctx = weflow::GetAccount(handle);
@@ -435,37 +427,39 @@ WCDB_API int32_t wcdb_get_available_years(int64_t handle, const char* /*sessionI
 
     try {
         std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
-        auto catalog = weflow::EnsureMessageCatalog(*ctx, false);
-        int64_t globalMin = 0, globalMax = 0;
-        if (catalog) {
-            for (const auto& meta : catalog->dbs) {
-                WCDB::Handle dbHandle = meta->db->getHandle();
-                for (const auto& [lowerTbl, actualTbl] : meta->canonical_table_names) {
-                    if (lowerTbl.rfind("msg_", 0) != 0) continue;
-                    std::string sql = "SELECT MIN(create_time) AS min_t, MAX(create_time) AS max_t FROM " + actualTbl +
-                                      " WHERE create_time > 946684800";
-                    WCDB::Statement stmt = weflow::MakeRawStatement(sql);
-                    if (dbHandle.prepare(stmt)) {
-                        if (dbHandle.step()) {
-                            int64_t mn = dbHandle.getValue(0).intValue();
-                            int64_t mx = dbHandle.getValue(1).intValue();
-                            if (mn > 0 && (globalMin == 0 || mn < globalMin)) globalMin = mn;
-                            if (mx > globalMax) globalMax = mx;
-                        }
-                        dbHandle.finalize();
-                    }
-                }
-            }
-        }
+        // Only include years with messages in the requested private sessions.
+        // Edge years are certain. Probe intermediate years only until one table
+        // confirms them, rather than making every row run strftime.
         std::set<int, std::greater<int>> years;
-        if (globalMin > 0 && globalMax >= globalMin) {
-            time_t tMin = static_cast<time_t>(globalMin);
-            time_t tMax = static_cast<time_t>(globalMax);
-            struct tm tmMin{}, tmMax{};
-            ::localtime_r(&tMin, &tmMin);
-            ::localtime_r(&tMax, &tmMax);
-            for (int y = tmMin.tm_year + 1900; y <= tmMax.tm_year + 1900; ++y) {
-                years.insert(y);
+        const auto year = [](int64_t ts) { return weflow::report::LocalTime(ts).tm_year + 1900; };
+        const auto latest = weflow::GetYearUnixBounds(year(std::time(nullptr))).second;
+        for (const auto& sid : weflow::report::Identifiers(sessionIdsJson)) {
+            for (const auto& [meta, tbl] : weflow::ResolveSessionMessageTables(*ctx, sid)) {
+                auto db = meta->db->getHandle();
+                // Separate scalar MIN/MAX let SQLite seek the ends of the
+                // time index instead of scanning every row for both at once.
+                auto range = " FROM " + tbl + " WHERE create_time BETWEEN 946684800 AND " +
+                    std::to_string(latest);
+                weflow::report::Prepare(db, "SELECT (SELECT MIN(create_time)" + range +
+                    "), (SELECT MAX(create_time)" + range + ")");
+                int64_t start = 0, end = 0;
+                if (weflow::report::Next(db)) {
+                    start = db.getValue(0).intValue();
+                    end = db.getValue(1).intValue();
+                }
+                db.finalize();
+                if (start <= 0 || end < start) continue;
+                int first = year(start), last = year(end);
+                years.insert(first);
+                years.insert(last);
+                for (int y = first + 1; y < last; ++y) {
+                    if (years.count(y)) continue;
+                    auto [lo, hi] = weflow::GetYearUnixBounds(y);
+                    weflow::report::Prepare(db, "SELECT 1 FROM " + tbl + " WHERE create_time BETWEEN " +
+                        std::to_string(lo) + " AND " + std::to_string(hi) + " LIMIT 1");
+                    if (weflow::report::Next(db)) years.insert(y);
+                    db.finalize();
+                }
             }
         }
         std::ostringstream oss;
@@ -487,7 +481,7 @@ WCDB_API int32_t wcdb_get_available_years(int64_t handle, const char* /*sessionI
 
 WCDB_API int32_t wcdb_get_annual_report_stats(
     int64_t handle, const char* sessionIdsJson, int32_t begin, int32_t end, char** outJson) {
-    return wcdb_get_aggregate_stats(handle, sessionIdsJson, begin, end, outJson);
+    return AggregateStats(true, handle, sessionIdsJson, begin, end, outJson);
 }
 
 WCDB_API int32_t wcdb_get_annual_report_extras(
@@ -505,85 +499,16 @@ WCDB_API int32_t wcdb_get_annual_report_extras(
 
     try {
         std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
-        int64_t startTs = begin;
-        int64_t endTs = end;
-        auto sessionIds = weflow::ParseJsonStringArray(sessionIdsJson);
-
-        int64_t heatmap[7][24]{};
-        std::map<std::string, int64_t> midnight;
-        std::map<std::string, int64_t> dailyTotal;
-
-        for (const auto& sid : sessionIds) {
-            auto tables = weflow::ResolveSessionMessageTables(*ctx, sid);
-            for (const auto& [meta, tbl] : tables) {
-                WCDB::Handle dbHandle = meta->db->getHandle();
-                std::ostringstream sql;
-                sql << "SELECT strftime('%w', create_time, 'unixepoch', 'localtime') AS wd, "
-                    << "strftime('%H', create_time, 'unixepoch', 'localtime') AS hr, "
-                    << "strftime('%Y-%m-%d', create_time, 'unixepoch', 'localtime') AS dy, "
-                    << "COUNT(*) AS cnt "
-                    << "FROM " << tbl << " WHERE 1=1";
-                if (startTs > 0) sql << " AND create_time >= " << startTs;
-                if (endTs > 0) sql << " AND create_time <= " << endTs;
-                sql << " GROUP BY wd, hr, dy";
-
-                WCDB::Statement stmt = weflow::MakeRawStatement(sql.str());
-                if (dbHandle.prepare(stmt)) {
-                    while (dbHandle.step()) {
-                        int wd = std::atoi(static_cast<std::string>(dbHandle.getValue(0).textValue()).c_str());
-                        int hr = std::atoi(static_cast<std::string>(dbHandle.getValue(1).textValue()).c_str());
-                        std::string dy = dbHandle.getValue(2).isNull() ? "" : static_cast<std::string>(dbHandle.getValue(2).textValue());
-                        int64_t cnt = dbHandle.getValue(3).intValue();
-
-                        if (wd >= 0 && wd < 7 && hr >= 0 && hr < 24) {
-                            heatmap[wd][hr] += cnt;
-                        }
-                        if (hr >= 0 && hr < 5) {
-                            midnight[sid] += cnt;
-                        }
-                        if (!dy.empty()) {
-                            dailyTotal[dy] += cnt;
-                        }
-                    }
-                    dbHandle.finalize();
-                }
+        weflow::report::AnnualExtras report;
+        for (const auto& sid : weflow::report::Identifiers(sessionIdsJson)) {
+            std::vector<weflow::report::Event> events;
+            for (const auto& [meta, table] : weflow::ResolveSessionMessageTables(*ctx, sid)) {
+                auto db = meta->db->getHandle();
+                report.readTable(db, table, weflow::BuildIsSendExpr(meta, ctx->my_wxid), begin, end, events);
             }
+            report.addContact(sid, events, peakBegin, peakEnd);
         }
-
-        std::string peakDayKey;
-        int64_t peakDayCount = 0;
-        for (const auto& [dy, cnt] : dailyTotal) {
-            if (cnt > peakDayCount) {
-                peakDayCount = cnt;
-                peakDayKey = dy;
-            }
-        }
-
-        std::ostringstream oss;
-        oss << "{\"heatmap\":[";
-        for (int wd = 0; wd < 7; ++wd) {
-            if (wd > 0) oss << ",";
-            oss << "[";
-            for (int hr = 0; hr < 24; ++hr) {
-                if (hr > 0) oss << ",";
-                oss << heatmap[wd][hr];
-            }
-            oss << "]";
-        }
-        oss << "],\"midnight\":{";
-        bool firstM = true;
-        for (const auto& [sid, cnt] : midnight) {
-            if (!firstM) oss << ",";
-            firstM = false;
-            oss << "\"" << weflow::EscapeJson(sid) << "\":" << cnt;
-        }
-        oss << "},\"conversation\":{},\"response\":{\"avg\":0,\"fastest\":0,\"count\":0},\"peakDay\":{";
-        if (!peakDayKey.empty()) {
-            oss << "\"key\":\"" << weflow::EscapeJson(peakDayKey) << "\",\"count\":" << peakDayCount;
-        }
-        oss << "},\"streak\":{\"sessionId\":\"\",\"days\":0,\"startDate\":\"\",\"endDate\":\"\"},\"topPhrases\":[]}";
-
-        *outJson = weflow::AllocCString(oss.str());
+        *outJson = weflow::AllocCString(report.json());
         return 0;
     } catch (const std::exception& e) {
         weflow::SetLastError("get_annual_report_extras", -2, e.what());

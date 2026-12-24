@@ -1,0 +1,29 @@
+.moments-check { position: relative; -webkit-app-region: no-drag }
+.moments-check-panel {
+  position: absolute; z-index: 40; top: calc(100% + 10px); right: -76px;
+  width: min(368px, calc(100vw - 80px)); max-height: max(145px, calc(100vh - 170px)); overflow: auto;
+  padding: 14px 16px; border-radius: 14px; background: var(--bg-primary, Canvas);
+  color: var(--text-primary, CanvasText); border: 1px solid var(--border-color, #8884);
+  box-shadow: 0 12px 36px #0002; text-align: left; font-size: 13px; font-weight: normal;
+}
+.moments-check-panel .moments-check-title, .moments-check-panel .moments-check-line {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+}
+.moments-check-panel .moments-check-line { line-height: 1.7; font-variant-numeric: tabular-nums }
+.moments-check-panel .moments-check-title { font-size: 14px }
+.moments-check-panel button {
+  background: transparent; border: 0; color: var(--primary-color, currentColor); cursor: pointer;
+  font-size: 13px; padding: 2px 4px;
+}
+.moments-check-panel .moments-check-results { display: grid; grid-template-columns: repeat(2,1fr); gap: 20px }
+.moments-check-panel h4 { font-size: 13px; margin: 12px 0 4px }
+.moments-check-panel p { line-height: 1.5; margin: 10px 0 0; color: var(--text-secondary, inherit); font-size: 12px }
+@media(max-width:540px){.moments-check-panel .moments-check-results { grid-template-columns: 1fr; gap: 0 }}
+.moments-check-action { border-top: 1px solid var(--border-color, #8884); margin-top: 9px; padding-top: 7px }
+.moments-check-action button { margin-left: -4px; font-weight: 600 }
+.moments-check-action p { margin-top: 4px }
+.moments-copy-counts { margin-top: 8px }
+.moments-check-panel .moments-check-action button:hover { text-decoration: underline }
+.moments-check-panel .moments-check-action button:focus-visible { outline: 2px solid currentColor; outline-offset: 1px }
+.moments-check-panel .moments-check-line { white-space: nowrap }
+.moments-check-panel .moments-check-results { column-gap: 15px }

@@ -1,4 +1,5 @@
 #include "internal.hpp"
+#include "sns_interactions.hpp"
 
 namespace weflow {
 
@@ -92,16 +93,14 @@ std::string ToHex(const std::vector<uint8_t>& data) {
 std::string ExtractXmlTag(const std::string& xml, const std::string& tag, size_t startPos = 0, size_t* outEndPos = nullptr) {
     std::string openTag = "<" + tag;
     size_t open = xml.find(openTag, startPos);
-    auto isMediaTag = [&](size_t at) {
+    auto isExactTag = [&](size_t at) {
         size_t after = at + openTag.size();
         return after < xml.size() &&
             (xml[after] == '>' || xml[after] == '/' || xml[after] == ' ' ||
              xml[after] == '\t' || xml[after] == '\r' || xml[after] == '\n');
     };
-    if (tag == "media") {
-        while (open != std::string::npos && !isMediaTag(open)) {
-            open = xml.find(openTag, open + openTag.size());
-        }
+    while (open != std::string::npos && !isExactTag(open)) {
+        open = xml.find(openTag, open + openTag.size());
     }
     if (open == std::string::npos) return "";
     size_t tagEnd = xml.find('>', open);
@@ -118,7 +117,7 @@ std::string ExtractXmlTag(const std::string& xml, const std::string& tag, size_t
         while (close != std::string::npos && nested != std::string::npos && nested < close) {
             size_t nestedEnd = xml.find('>', nested);
             if (nestedEnd == std::string::npos) return "";
-            if (isMediaTag(nested) && xml[nestedEnd - 1] != '/') {
+            if (isExactTag(nested) && xml[nestedEnd - 1] != '/') {
                 close = xml.find(closeTag, close + closeTag.size());
             }
             nested = xml.find(openTag, nestedEnd + 1);
@@ -259,21 +258,17 @@ std::string SerializeSnsPost(
     oss << "{\"tid\":\"" << weflow::EscapeJson(tid) << "\","
         << "\"id\":\"" << weflow::EscapeJson(tid) << "\",";
 
-    std::string postUser = ExtractXmlTag(rawXml, "username");
-    if (postUser.empty()) postUser = username;
-    oss << "\"username\":\"" << weflow::EscapeJson(postUser) << "\",";
-
-    std::string nickname = ExtractXmlTag(rawXml, "nickname");
+    auto nickname = sns::AuthorField(rawXml, "nickname");
+    oss << "\"username\":\"" << weflow::EscapeJson(username) << "\",";
     oss << "\"nickname\":\"" << weflow::EscapeJson(nickname) << "\",";
 
-    std::string cTimeStr = ExtractXmlTag(rawXml, "createTime");
-    int64_t cTime = cTimeStr.empty() ? fallbackCreateTime : std::strtoll(cTimeStr.c_str(), nullptr, 10);
+    int64_t cTime = fallbackCreateTime;
     oss << "\"createTime\":" << cTime << ",";
 
-    std::string contentDesc = ExtractXmlTag(rawXml, "contentDesc");
+    auto contentDesc = sns::Text(ExtractXmlTag(rawXml, "contentDesc"));
     oss << "\"contentDesc\":\"" << weflow::EscapeJson(contentDesc) << "\",";
 
-    std::string styleStr = ExtractXmlTag(rawXml, "contentStyle");
+    auto styleStr = sns::Text(ExtractXmlTag(rawXml, "contentStyle"));
     int32_t type = styleStr.empty() ? 1 : static_cast<int32_t>(std::strtol(styleStr.c_str(), nullptr, 10));
     oss << "\"type\":" << type << ",";
 
@@ -308,58 +303,140 @@ std::string SerializeSnsPost(
     }
     oss << "],";
 
-    std::string likeXml = ExtractXmlTag(rawXml, "likeUserList");
+    // WeFlow's renderer and exporters expect display strings, while ranking
+    // needs stable account IDs to keep namesakes separate across posts.
+    std::ostringstream identities;
     oss << "\"likes\":[";
     bool firstLike = true;
-    size_t lpos = 0;
-    while (!likeXml.empty()) {
-        size_t nextEnd = 0;
-        std::string userXml = ExtractXmlTag(likeXml, "User", lpos, &nextEnd);
-        if (userXml.empty() && nextEnd == 0) break;
-        lpos = (nextEnd > lpos) ? nextEnd : (lpos + 6);
-        std::string lu = ExtractXmlTag(userXml, "username");
-        std::string ln = ExtractXmlTag(userXml, "nickname");
-        if (!lu.empty()) {
-            if (!firstLike) oss << ",";
-            firstLike = false;
-            oss << "{\"username\":\"" << weflow::EscapeJson(lu) << "\","
-                << "\"nickname\":\"" << weflow::EscapeJson(ln) << "\"}";
+    sns::Interactions(rawXml, true, [&](const sns::Interaction& user) {
+        if (!firstLike) {
+            oss << ',';
+            identities << ',';
         }
-    }
-    oss << "],";
-
-    std::string commentXml = ExtractXmlTag(rawXml, "commentUserList");
-    oss << "\"comments\":[";
+        firstLike = false;
+        oss << '"' << EscapeJson(user.nickname.empty() ? user.username : user.nickname) << '"';
+        identities << "{\"username\":\"" << EscapeJson(user.username)
+                   << "\",\"nickname\":\"" << EscapeJson(user.nickname) << "\"}";
+    });
+    oss << "],\"likeUsers\":[" << identities.str() << "],\"comments\":[";
     bool firstComment = true;
-    size_t cpos = 0;
-    while (!commentXml.empty()) {
-        size_t nextEnd = 0;
-        std::string cObj = ExtractXmlTag(commentXml, "Comment", cpos, &nextEnd);
-        if (cObj.empty() && nextEnd == 0) break;
-        cpos = (nextEnd > cpos) ? nextEnd : (cpos + 9);
-        std::string cid = ExtractXmlTag(cObj, "id");
-        std::string cu = ExtractXmlTag(cObj, "username");
-        std::string cn = ExtractXmlTag(cObj, "nickname");
-        std::string cc = ExtractXmlTag(cObj, "content");
-        int64_t ct = std::strtoll(ExtractXmlTag(cObj, "createTime").c_str(), nullptr, 10);
-        std::string rcid = ExtractXmlTag(cObj, "refCommentId");
-        std::string ru = ExtractXmlTag(cObj, "refUsername");
-        std::string rn = ExtractXmlTag(cObj, "refNickname");
-        if (!firstComment) oss << ",";
+    sns::Interactions(rawXml, false, [&](const sns::Interaction& user) {
+        if (!firstComment) oss << ',';
         firstComment = false;
-        oss << "{\"id\":\"" << weflow::EscapeJson(cid) << "\","
-            << "\"username\":\"" << weflow::EscapeJson(cu) << "\","
-            << "\"nickname\":\"" << weflow::EscapeJson(cn) << "\","
-            << "\"content\":\"" << weflow::EscapeJson(cc) << "\","
-            << "\"createTime\":" << ct << ","
-            << "\"refCommentId\":\"" << weflow::EscapeJson(rcid) << "\","
-            << "\"refUsername\":\"" << weflow::EscapeJson(ru) << "\","
-            << "\"refNickname\":\"" << weflow::EscapeJson(rn) << "\"}";
-    }
+        oss << "{\"id\":\"" << EscapeJson(user.id) << "\","
+            << "\"username\":\"" << EscapeJson(user.username) << "\","
+            << "\"nickname\":\"" << EscapeJson(user.nickname) << "\","
+            << "\"content\":\"" << EscapeJson(user.content) << "\","
+            << "\"createTime\":" << user.createTime << ","
+            << "\"refCommentId\":\"" << EscapeJson(user.refId) << "\","
+            << "\"refUsername\":\"" << EscapeJson(user.refUsername) << "\","
+            << "\"refNickname\":\"" << EscapeJson(user.refNickname) << "\"}";
+    });
     oss << "],";
 
     oss << "\"rawXml\":\"" << weflow::EscapeJson(rawXml) << "\"}";
     return oss.str();
+}
+
+int64_t PostTime(const std::string& xml, int64_t fallback) {
+    auto ts = fallback;
+    if (ts <= 0) {
+        auto text = sns::Text(ExtractXmlTag(xml, "createTime"));
+        ts = std::strtoll(text.c_str(), nullptr, 10);
+    }
+    return ts >= 1000000000000LL ? ts / 1000 : ts;
+}
+
+// The feed, count and annual API must use the same filters on both the
+// older XML-only schema and the schema with a timestamp column.
+struct TimelineFilter {
+    std::vector<std::string> users;
+    std::string keyword;
+    int64_t start;
+    int64_t end;
+
+    TimelineFilter(const char* usernames, const char* search, int64_t from, int64_t to)
+        : users(report::Identifiers(usernames)), keyword(search ? search : ""), start(from), end(to) {}
+};
+
+template <typename Visit>
+int64_t ScanTimeline(WCDB::Handle& db, const TimelineFilter& filter, int limit, int offset,
+                     bool countOnly, Visit visit) {
+    std::string author = "user_name", time;
+    if (!db.prepare(MakeRawStatement("PRAGMA table_info(SnsTimeLine)")))
+        throw std::runtime_error("Cannot read timeline schema");
+    while (db.step()) {
+        auto name = ToLower(static_cast<std::string>(db.getValue(1).textValue()));
+        if (name == "username") author = name;
+        if (name == "create_time" || name == "createtime") time = name;
+    }
+    db.finalize();
+
+    const bool byTime = filter.start > 0 || filter.end > 0;
+    const bool checkXml = byTime || !filter.keyword.empty();
+    const bool fastCount = countOnly && !checkXml;
+    std::ostringstream sql;
+    if (fastCount) sql << "SELECT COUNT(*)";
+    else sql << "SELECT tid, " << author << ", content, " << (time.empty() ? "0" : time);
+    sql << " FROM SnsTimeLine WHERE 1=1";
+    if (!filter.users.empty()) {
+        sql << " AND " << author << " IN (";
+        bool first = true;
+        for (const auto& user : filter.users) {
+            if (!first) sql << ',';
+            first = false;
+            sql << "'" << EscapeSqlLiteral(user) << "'";
+        }
+        sql << ')';
+    }
+    if (limit > 0) {
+        sql << " ORDER BY tid DESC";
+        if (!checkXml) sql << " LIMIT " << limit << " OFFSET " << offset;
+    }
+    if (!db.prepare(MakeRawStatement(sql.str()))) throw std::runtime_error("Cannot query timeline");
+    int64_t count = 0;
+    while (true) {
+        if (!db.rawStep()) {
+            db.finalize();
+            throw std::runtime_error("Cannot read timeline");
+        }
+        if (db.done()) break;
+        if (fastCount) {
+            count = db.getValue(0).intValue();
+            break;
+        }
+        int64_t columnTime = time.empty() ? 0 : db.getValue(3).intValue();
+        auto inRange = [&](int64_t ts) {
+            return (filter.start <= 0 || ts >= filter.start) && (filter.end <= 0 || ts <= filter.end);
+        };
+        if (byTime && columnTime > 0) {
+            if (!inRange(PostTime({}, columnTime))) continue;
+            if (countOnly && filter.keyword.empty()) {
+                ++count;
+                continue;
+            }
+        }
+        auto xml = report::ReadText(db.getValue(2));
+        int64_t ts = PostTime(xml, columnTime);
+        if (!inRange(ts) || (!filter.keyword.empty() && xml.find(filter.keyword) == std::string::npos)) continue;
+        if (checkXml && offset > 0) {
+            --offset;
+            continue;
+        }
+        if (!countOnly) {
+            auto id = db.getValue(0);
+            auto user = db.getValue(1);
+            std::string tid = id.getType() == WCDB::Value::Type::Integer ? std::to_string(id.intValue())
+                : static_cast<std::string>(id.textValue());
+            auto name = user.isNull() ? std::string{} : static_cast<std::string>(user.textValue());
+            if (name.empty()) name = sns::AuthorField(xml, "username");
+            visit(tid, name, xml, ts);
+        }
+        ++count;
+        if (limit > 0 && count >= limit) break;
+    }
+    db.finalize();
+    return count;
 }
 
 } // namespace
@@ -906,14 +983,14 @@ WCDB_API int32_t wcdb_get_voice_data_batch(int64_t handle, const char* requestsJ
 // Moments / SNS (sns.db -> SnsTimeLine)
 // ============================================================================
 
-WCDB_API int32_t wcdb_get_sns_timeline(
+static int32_t ReadSnsTimeline(
     int64_t handle,
     int32_t limit,
     int32_t offset,
     const char* username,
     const char* keyword,
-    int32_t startTime,
-    int32_t endTime,
+    int64_t startTime,
+    int64_t endTime,
     char** outJson) {
     if (!outJson) return -1;
     *outJson = nullptr;
@@ -927,129 +1004,36 @@ WCDB_API int32_t wcdb_get_sns_timeline(
             return 0;
         }
 
-        std::vector<std::string> usernames;
-        if (username && username[0] != '\0') {
-            if (username[0] == '[') {
-                usernames = weflow::ParseJsonStringArray(username);
-            } else {
-                usernames.push_back(username);
-            }
-        }
-
-        WCDB::Handle dbHandle = snsDb->getHandle();
-        std::string tidCol = "tid";
-        std::string userCol = "user_name";
-        std::string contentCol = "content";
-        std::string timeCol = "";
-
-        {
-            WCDB::Statement s = weflow::MakeRawStatement("PRAGMA table_info(SnsTimeLine)");
-            if (dbHandle.prepare(s)) {
-                while (dbHandle.step()) {
-                    WCDB::Value v = dbHandle.getValue(1);
-                    if (!v.isNull()) {
-                        std::string cname = static_cast<std::string>(v.textValue());
-                        std::string lc = weflow::ToLower(cname);
-                        if (lc == "username") userCol = cname;
-                        else if (lc == "user_name") userCol = cname;
-                        else if (lc == "createtime" || lc == "create_time") timeCol = cname;
-                    }
-                }
-                dbHandle.finalize();
-            }
-        }
-
-        std::ostringstream sql;
-        sql << "SELECT " << tidCol << ", " << userCol << ", " << contentCol;
-        if (!timeCol.empty()) sql << ", " << timeCol;
-        sql << " FROM SnsTimeLine WHERE 1=1";
-
-        if (!usernames.empty()) {
-            sql << " AND " << userCol << " IN (";
-            for (size_t i = 0; i < usernames.size(); ++i) {
-                if (i > 0) sql << ",";
-                sql << "'" << weflow::EscapeSqlLiteral(usernames[i]) << "'";
-            }
-            sql << ")";
-        }
-        if (!timeCol.empty()) {
-            if (startTime > 0) sql << " AND " << timeCol << " >= " << startTime;
-            if (endTime > 0) sql << " AND " << timeCol << " <= " << endTime;
-        }
-        sql << " ORDER BY " << tidCol << " DESC";
-
-        int32_t lim = (limit > 0) ? limit : 20;
-        int32_t off = (offset >= 0) ? offset : 0;
-        bool filterMemory = (keyword && keyword[0] != '\0') || (timeCol.empty() && (startTime > 0 || endTime > 0));
-        if (!filterMemory) {
-            sql << " LIMIT " << lim << " OFFSET " << off;
-        }
-
-        WCDB::Statement stmt = weflow::MakeRawStatement(sql.str());
-        std::vector<std::string> postJsonList;
-        if (dbHandle.prepare(stmt)) {
-            while (dbHandle.step()) {
-                std::string tidStr;
-                WCDB::Value v0 = dbHandle.getValue(0);
-                if (v0.getType() == WCDB::Value::Type::Integer) tidStr = std::to_string(v0.intValue());
-                else if (!v0.isNull()) tidStr = static_cast<std::string>(v0.textValue());
-
-                std::string uname = dbHandle.getValue(1).isNull() ? "" : static_cast<std::string>(dbHandle.getValue(1).textValue());
-
-                std::string rawXml;
-                WCDB::Value cv = dbHandle.getValue(2);
-                if (cv.getType() == WCDB::Value::Type::BLOB) {
-                    WCDB::Data d = cv.blobValue();
-                    std::string decomp;
-                    if (weflow::TryDecompressZstd(d.buffer(), d.size(), decomp)) rawXml = std::move(decomp);
-                    else rawXml.assign(reinterpret_cast<const char*>(d.buffer()), d.size());
-                } else if (!cv.isNull()) {
-                    std::string t = static_cast<std::string>(cv.textValue());
-                    std::string decomp;
-                    if (weflow::TryDecompressZstd(t.data(), t.size(), decomp)) rawXml = std::move(decomp);
-                    else rawXml = std::move(t);
-                }
-
-                int64_t fallbackTime = 0;
-                if (!timeCol.empty()) {
-                    fallbackTime = dbHandle.getValue(3).intValue();
-                }
-
-                if (startTime > 0 || endTime > 0) {
-                    std::string ctStr = weflow::ExtractXmlTag(rawXml, "createTime");
-                    int64_t ct = ctStr.empty() ? fallbackTime : std::strtoll(ctStr.c_str(), nullptr, 10);
-                    if (startTime > 0 && ct < startTime) continue;
-                    if (endTime > 0 && ct > endTime) continue;
-                }
-
-                if (keyword && keyword[0] != '\0') {
-                    std::string kw(keyword);
-                    std::string desc = weflow::ExtractXmlTag(rawXml, "contentDesc");
-                    if (desc.find(kw) == std::string::npos && rawXml.find(kw) == std::string::npos) {
-                        continue;
-                    }
-                }
-
-                postJsonList.push_back(weflow::SerializeSnsPost(tidStr, uname, rawXml, fallbackTime));
-            }
-            dbHandle.finalize();
-        }
-
+        auto db = snsDb->getHandle();
         std::ostringstream oss;
-        oss << "[";
-        size_t startIdx = filterMemory ? static_cast<size_t>(off) : 0;
-        size_t count = 0;
-        for (size_t i = startIdx; i < postJsonList.size() && count < static_cast<size_t>(lim); ++i, ++count) {
-            if (count > 0) oss << ",";
-            oss << postJsonList[i];
-        }
-        oss << "]";
+        oss << '[';
+        bool first = true;
+        weflow::ScanTimeline(db, {username, keyword, startTime, endTime},
+                             limit > 0 ? limit : 20, std::max(0, offset), false,
+            [&](const auto& id, const auto& name, const auto& xml, int64_t ts) {
+                if (!first) oss << ',';
+                first = false;
+                oss << weflow::SerializeSnsPost(id, name, xml, ts);
+            });
+        oss << ']';
         *outJson = weflow::AllocCString(oss.str());
         return 0;
     } catch (const std::exception& e) {
         weflow::SetLastError("get_sns_timeline", -2, e.what());
         return -2;
     }
+}
+
+WCDB_API int32_t wcdb_get_sns_timeline(
+    int64_t handle,
+    int32_t limit,
+    int32_t offset,
+    const char* username,
+    const char* keyword,
+    int32_t startTime,
+    int32_t endTime,
+    char** outJson) {
+    return ReadSnsTimeline(handle, limit, offset, username, keyword, startTime, endTime, outJson);
 }
 
 WCDB_API int32_t wcdb_get_sns_feed(
@@ -1061,15 +1045,15 @@ WCDB_API int32_t wcdb_get_sns_feed(
     int64_t startTime,
     int64_t endTime,
     char** outJson) {
-    return wcdb_get_sns_timeline(handle, limit, offset, usernamesJson, keyword, static_cast<int32_t>(startTime), static_cast<int32_t>(endTime), outJson);
+    return ReadSnsTimeline(handle, limit, offset, usernamesJson, keyword, startTime, endTime, outJson);
 }
 
 WCDB_API int32_t wcdb_get_sns_count(
     int64_t handle,
     const char* usernamesJson,
     const char* keyword,
-    int64_t /*startTime*/,
-    int64_t /*endTime*/,
+    int64_t startTime,
+    int64_t endTime,
     int32_t* outCount) {
     if (!outCount) return -1;
     *outCount = 0;
@@ -1079,28 +1063,10 @@ WCDB_API int32_t wcdb_get_sns_count(
     try {
         auto snsDb = weflow::ResolveDbByKindOrPath(*ctx, "sns");
         if (!snsDb) return 0;
-        auto usernames = weflow::ParseJsonStringArray(usernamesJson);
-        std::ostringstream sql;
-        sql << "SELECT COUNT(*) FROM SnsTimeLine WHERE 1=1";
-        if (!usernames.empty()) {
-            sql << " AND user_name IN (";
-            for (size_t i = 0; i < usernames.size(); ++i) {
-                if (i > 0) sql << ",";
-                sql << "'" << weflow::EscapeSqlLiteral(usernames[i]) << "'";
-            }
-            sql << ")";
-        }
-        if (keyword && keyword[0] != '\0') {
-            sql << " AND content LIKE '%" << weflow::EscapeSqlLiteral(keyword) << "%'";
-        }
-        WCDB::Handle dbHandle = snsDb->getHandle();
-        WCDB::Statement stmt = weflow::MakeRawStatement(sql.str());
-        if (dbHandle.prepare(stmt)) {
-            if (dbHandle.step()) {
-                *outCount = static_cast<int32_t>(dbHandle.getValue(0).intValue());
-            }
-            dbHandle.finalize();
-        }
+        auto db = snsDb->getHandle();
+        auto count = weflow::ScanTimeline(db, {usernamesJson, keyword, startTime, endTime}, 0, 0, true,
+                                         [](const auto&, const auto&, const auto&, int64_t) {});
+        *outCount = static_cast<int32_t>(std::min<int64_t>(INT32_MAX, count));
         return 0;
     } catch (const std::exception& e) {
         weflow::SetLastError("get_sns_count", -2, e.what());
@@ -1267,94 +1233,46 @@ WCDB_API int32_t wcdb_get_sns_annual_stats(
     if (!ctx) return -1;
 
     try {
+        std::lock_guard<std::recursive_mutex> lock(ctx->mutex);
         auto snsDb = weflow::ResolveDbByKindOrPath(*ctx, "sns");
         if (!snsDb) {
             *outJson = weflow::AllocCString("{\"totalPosts\":0,\"typeCounts\":{},\"topLikers\":[],\"topLiked\":[]}");
             return 0;
         }
         WCDB::Handle dbHandle = snsDb->getHandle();
-        std::string uCol = "user_name";
-        {
-            WCDB::Statement s = weflow::MakeRawStatement("PRAGMA table_info(SnsTimeLine)");
-            if (dbHandle.prepare(s)) {
-                while (dbHandle.step()) {
-                    WCDB::Value v = dbHandle.getValue(1);
-                    if (!v.isNull()) {
-                        std::string c = weflow::ToLower(static_cast<std::string>(v.textValue()));
-                        if (c == "username") uCol = "userName";
-                    }
-                }
-                dbHandle.finalize();
-            }
-        }
-
         std::string myWxid = ctx->my_wxid;
-        int64_t totalPosts = 0;
+        int64_t totalPosts = 0, receivedLikes = 0, givenLikes = 0;
         std::map<int32_t, int64_t> typeCounts;
         std::map<std::string, int64_t> likerCounts;
         std::map<std::string, int64_t> likedCounts;
 
-        std::string sql = "SELECT " + uCol + ", content FROM SnsTimeLine";
-        WCDB::Statement stmt = weflow::MakeRawStatement(sql);
-        if (dbHandle.prepare(stmt)) {
-            while (dbHandle.step()) {
-                std::string author = dbHandle.getValue(0).isNull() ? "" : static_cast<std::string>(dbHandle.getValue(0).textValue());
-                std::string rawXml;
-                WCDB::Value cv = dbHandle.getValue(1);
-                if (cv.getType() == WCDB::Value::Type::BLOB) {
-                    WCDB::Data d = cv.blobValue();
-                    std::string decomp;
-                    if (weflow::TryDecompressZstd(d.buffer(), d.size(), decomp)) rawXml = std::move(decomp);
-                    else rawXml.assign(reinterpret_cast<const char*>(d.buffer()), d.size());
-                } else if (!cv.isNull()) {
-                    std::string t = static_cast<std::string>(cv.textValue());
-                    std::string decomp;
-                    if (weflow::TryDecompressZstd(t.data(), t.size(), decomp)) rawXml = std::move(decomp);
-                    else rawXml = std::move(t);
+        weflow::ScanTimeline(dbHandle, {nullptr, nullptr, begin, end}, 0, 0, false,
+            [&](const auto&, const std::string& author, const std::string& xml, int64_t) {
+                if (myWxid.empty() || author.empty()) return;
+                bool mine = author == myWxid;
+                if (mine) {
+                    ++totalPosts;
+                    auto style = weflow::sns::Text(weflow::ExtractXmlTag(xml, "contentStyle"));
+                    ++typeCounts[style.empty() ? 1 : std::atoi(style.c_str())];
                 }
-
-                std::string cTimeStr = weflow::ExtractXmlTag(rawXml, "createTime");
-                int64_t cTime = cTimeStr.empty() ? 0 : std::strtoll(cTimeStr.c_str(), nullptr, 10);
-                if (begin > 0 && cTime < begin) continue;
-                if (end > 0 && cTime > end) continue;
-
-                std::string styleStr = weflow::ExtractXmlTag(rawXml, "contentStyle");
-                int32_t postType = styleStr.empty() ? 1 : static_cast<int32_t>(std::strtol(styleStr.c_str(), nullptr, 10));
-
-                bool isMyPost = (!myWxid.empty() && author == myWxid);
-                if (isMyPost || myWxid.empty()) {
-                    totalPosts++;
-                    typeCounts[postType]++;
-                }
-
-                // 统计点赞
-                std::string likeXml = weflow::ExtractXmlTag(rawXml, "likeUserList");
-                if (!likeXml.empty()) {
-                    size_t lpos = 0;
-                    while (true) {
-                        size_t nextEnd = 0;
-                        std::string userXml = weflow::ExtractXmlTag(likeXml, "User", lpos, &nextEnd);
-                        if (userXml.empty() && nextEnd == 0) break;
-                        lpos = (nextEnd > lpos) ? nextEnd : (lpos + 6);
-                        std::string lu = weflow::ExtractXmlTag(userXml, "username");
-                        if (!lu.empty()) {
-                            if (isMyPost && lu != myWxid) {
-                                likerCounts[lu]++;
-                            }
-                            if (!isMyPost && lu == myWxid && !author.empty()) {
-                                likedCounts[author]++;
-                            }
-                        }
+                // Most posts are by other contacts and contain no interaction by me.
+                if (!mine && xml.find(myWxid) == xml.npos) return;
+                weflow::sns::Interactions(xml, true, [&](const weflow::sns::Interaction& user) {
+                    if (user.username.empty()) return;
+                    if (mine && user.username != myWxid) {
+                        ++receivedLikes;
+                        ++likerCounts[user.username];
+                    } else if (!mine && user.username == myWxid) {
+                        ++givenLikes;
+                        ++likedCounts[author];
                     }
-                }
-            }
-            dbHandle.finalize();
-        }
+                });
+            });
 
         auto getTop10 = [](const std::map<std::string, int64_t>& m) {
             std::vector<std::pair<std::string, int64_t>> vec(m.begin(), m.end());
             std::sort(vec.begin(), vec.end(), [](const auto& a, const auto& b) {
-                return a.second > b.second;
+                return a.second != b.second ? a.second > b.second : a.first < b.first;
             });
             if (vec.size() > 10) vec.resize(10);
             return vec;
@@ -1363,7 +1281,9 @@ WCDB_API int32_t wcdb_get_sns_annual_stats(
         auto topLiked = getTop10(likedCounts);
 
         std::ostringstream oss;
-        oss << "{\"totalPosts\":" << totalPosts << ",\"typeCounts\":{";
+        oss << "{\"totalPosts\":" << totalPosts
+            << ",\"receivedLikes\":" << receivedLikes << ",\"givenLikes\":" << givenLikes
+            << ",\"typeCounts\":{";
         bool firstType = true;
         for (const auto& [t, cnt] : typeCounts) {
             if (!firstType) oss << ",";
