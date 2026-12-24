@@ -25,10 +25,10 @@ function MomentsCheckButton() {
       cancel()
     }
   }, [!!scan])
-  const run = async () => {
+  const run = async (online = false) => {
     const token = ++generation.current
     setScan({running: true})
-    let action = 'start'
+    let action = online ? 'sample' : 'start'
     try {
       while (generation.current === token) {
         const result = await window.electronAPI.sns.checkMedia(action)
@@ -37,7 +37,7 @@ function MomentsCheckButton() {
         setScan({...result, running: !result.done})
         if (result.done) return
         action = 'next'
-        await new Promise(resolve => setTimeout(resolve, 12))
+        await new Promise(resolve => setTimeout(resolve, online && (result.sample?.personal.queued || result.sample?.others.queued) ? 420 : 12))
       }
     } catch {
       if (generation.current === token) setScan({failed: true})
@@ -50,24 +50,41 @@ function MomentsCheckButton() {
     children: [
       x.jsx('h4', {children: label}),
       line('动态', counts.posts), line('媒体', counts.items), line('已有缓存记录', counts.cached),
-      line('需联网确认', counts.remote), line('无有效地址', counts.invalid),
+      line('微信缓存候选', counts.local || 0), line('需联网确认', counts.remote), line('无有效地址', counts.invalid),
       line('无单独封面', counts.noPoster), line('只有封面', counts.noSource), line('视频', counts.video),
     ],
   }, label)
+  const network = (label, counts) => x.jsxs('section', {
+    children: [
+      x.jsx('h4', {children: label}),
+      line('已检查', counts.checked), line('服务有响应', counts.reachable), line('返回 404 / 410', counts.gone),
+      line('访问受限', counts.denied), line('安全连接失败', counts.security), line('其他异常', counts.other),
+      line('已跳过', counts.skipped),
+    ],
+  }, label)
+  const sample = scan?.sample
+  const summary = sample ? (sample.reason === 'limited' ? '请求受限，已停止' :
+    sample.reason === 'offline' ? '连续异常，已停止' :
+    scan.running ? '正在核验封面 · ' + scan.all.posts.toLocaleString('zh-CN') + ' 条动态' : '封面核验完成') :
+    scan?.failed ? '检查中断，请重试' : scan?.running ?
+    '正在检查 ' + (scan.all?.posts || 0).toLocaleString('zh-CN') + ' 条动态' : '本地媒体检查完成'
   if (!window.electronAPI?.sns?.checkMedia) return null
   return x.jsxs('div', {ref: root, className: 'moments-check', children: [
     x.jsx('button', {type: 'button', className: 'icon-btn', title: '检查媒体',
-      'aria-label': '检查媒体', 'aria-expanded': !!scan, onClick: scan ? close : run, children: x.jsx(u, {size: 20})}),
+      'aria-label': '检查媒体', 'aria-expanded': !!scan, onClick: scan ? close : () => run(), children: x.jsx(u, {size: 20})}),
     scan && x.jsxs('div', {role: 'region', 'aria-label': '本地媒体检查', className: 'moments-check-panel', children: [
       x.jsxs('div', {className: 'moments-check-title', children: [
-        x.jsx('strong', {role: 'status', children: scan.failed ? '检查中断，请重试'
-          : scan.running ? '正在检查 ' + (scan.all?.posts || 0).toLocaleString('zh-CN') + ' 条动态' : '本地媒体检查完成'}),
+        x.jsx('strong', {role: 'status', children: summary}),
         x.jsx('button', {type: 'button', onClick: close, children: scan.running ? '停止' : '关闭'}),
       ]}),
       scan.all && x.jsxs('div', {className: 'moments-check-results',
-        children: [section('全部朋友圈', scan.all), section('我的朋友圈', scan.mine)]}),
-      x.jsx('p', {children: '只核对地址和缓存记录，不下载媒体。没有缓存或单独封面的项目仍可能正常显示。'}),
-      scan.failed && x.jsx('button', {type: 'button', onClick: run, children: '重新检查'}),
+        children: sample ? [network('我的封面', sample.personal), network('其他抽样', sample.others)] : [section('全部朋友圈', scan.all), section('我的朋友圈', scan.mine)]}),
+      x.jsx('p', {children: sample ? '只检查微信封面请求的响应。响应成功仍需打开图片确认。未检查的视频和原文件不计入失败。' : '只核对地址和缓存记录，不下载媒体。没有缓存或单独封面的项目仍可能正常显示。'}),
+      !scan.running && !scan.failed && !sample && x.jsxs('div', {className:'moments-check-action', children:[
+        x.jsx('button', {type: 'button', onClick: () => run(true), children: '联网核验封面'}),
+        x.jsx('p', {children:'仅访问微信媒体服务，最多检查自己的 1,500 个封面，另抽查 200 个。随时可以停止。'}),
+      ]}),
+      scan.failed && x.jsx('button', {type: 'button', onClick: () => run(), children: '重新检查'}),
     ]}),
   ]})
 }

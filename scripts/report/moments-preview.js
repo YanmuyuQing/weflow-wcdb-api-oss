@@ -17,6 +17,9 @@ function momentsPreviewError(result) {
   if (/ENOTFOUND|ECONN|EAI_AGAIN|ENETUNREACH|网络|socket hang up/i.test(text)) return '网络连接失败'
   if (/格式|无效图片|解码/.test(text)) return '媒体格式无法识别'
   if (/invalid url|ERR_INVALID_URL|不能为空|unescaped|protocol/i.test(text)) return '媒体地址无效'
+  if (text === 'TLS_DATE') return '媒体证书已过期或未生效'
+  if (text === 'TLS_NAME') return '媒体证书域名不符'
+  if (text === 'TLS_CHAIN') return '媒体证书无法验证'
   if (/TLS|SSL|CERT_|certificate/i.test(text)) return '安全连接失败'
   if (/ENOENT|ENOSPC|EACCES|EPERM|EIO|EBUSY|EISDIR/i.test(text)) return '无法读写本地缓存'
   if (/decompress|incorrect header|unexpected end|aborted/i.test(text)) return '媒体数据不完整'
@@ -25,13 +28,14 @@ function momentsPreviewError(result) {
 
 function momentsRetryable(result) {
   const status = Number(result?.status)
-  if (result?.invalid || result?.missing || /格式|无效图片|解码|ERR_INVALID_URL|Invalid URL|CERT_|ENOSPC/.test(String(result?.error || ''))) return false
+  if (result?.invalid || result?.missing || /格式|无效图片|解码|ERR_INVALID_URL|Invalid URL|CERT_|TLS_|ENOSPC/.test(String(result?.error || ''))) return false
   return !(status >= 300 && status < 500 && status !== 408)
 }
 
 function momentsStage(result) {
   const status = Number(result?.status)
-  return Number.isInteger(status) && status >= 300 && status < 600 ? 'HTTP ' + status : momentsPreviewError(result)
+  const label = Number.isInteger(status) && status >= 300 && status < 600 ? 'HTTP ' + status : momentsPreviewError(result)
+  return ['视频封面', '视频', '图片', '头像', '其他'].includes(result?.channel) ? result.channel + ' ' + label : label
 }
 
 async function snsRequestMedia(url, alternate, key, previousKey, cancelled = () => false) {
@@ -40,7 +44,7 @@ async function snsRequestMedia(url, alternate, key, previousKey, cancelled = () 
     try {
       const result = await window.electronAPI.sns.proxyImage({url: address, key, previousKey})
       if (result?.success && (result.dataUrl || result.videoPath)) return result
-      return {success: false, status: result?.status, error: result?.error}
+      return {success: false, status: result?.status, error: result?.error, channel: result?.channel}
     } catch {
       return {success: false, ipc: true}
     }

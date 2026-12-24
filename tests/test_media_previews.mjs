@@ -9,8 +9,8 @@ import test from 'node:test'
 import vm from 'node:vm'
 
 function helpers(api = {}) {
-  const context = { require: createRequire(import.meta.url), URL, setTimeout, clearTimeout, window: { electronAPI: api } }
-  for (const name of ['chat-files', 'chat-preview', 'moments-check', 'moments-preview']) {
+  const context = { require: createRequire(import.meta.url), URL, AbortSignal, AbortController, setTimeout, clearTimeout, window: { electronAPI: api } }
+  for (const name of ['chat-files', 'chat-preview', 'moments-check', 'moments-preview', 'moments-cache', 'moments-transport', 'moments-sample']) {
     const file = new URL('../scripts/report/' + name + '.js', import.meta.url)
     vm.runInNewContext(readFileSync(file, 'utf8'), context)
   }
@@ -176,4 +176,92 @@ test('checker pages, deduplicates, returns only counts and is scoped to each win
     return {success: true, timeline: rows.slice(0, 10)}
   }
   assert.equal((await scan(sender, 'start')).failed, true)
+})
+
+test('signed addresses preserve path, unrelated parameters and cover-specific credentials', () => {
+  const { momentsAddress } = helpers()
+  const base = 'https://mmsns.qpic.cn/f/150'
+  assert.equal(momentsAddress('  <![CDATA[ http://mmsns.qpic.cn/f/150?a=3&amp;token=cover&amp;idx=2 ]]> ', 'original'),
+    base + '?a=3&token=cover&idx=2')
+  assert.equal(momentsAddress(base + '?a=?b&idx=2#hashtag', 'id'), base + '?a=?b&idx=2&token=id#hashtag')
+  assert.equal(momentsAddress(base + '?foo=a%2Bb', 'cover', true), base + '?token=cover&idx=1&foo=a%2Bb')
+  assert.equal(momentsAddress('', 'id'), '')
+})
+
+test('a transport retry requires TLS, an approved hostname and the same HTTPS address', async () => {
+  const { momentsOpenResponse, momentsConnectionCode, momentsCDN } = helpers()
+  const address = 'https://mmsns.qpic.cn/f/150?a=b'
+  const calls = []
+  const options = {
+    primary: async () => { throw Error('ERR_TLS_CERT_ALTNAME_INVALID') },
+    secondary: async (url, headers) => { calls.push([url, Object.keys(headers)]); return 'ok' },
+  }
+  assert.equal(await momentsOpenResponse(address, {Cookie: 'a', Range: 'bytes=0-31'}, options), 'ok')
+  assert.deepEqual(calls, [[address, ['Accept', 'Range']]])
+  for (const invalid of ['http://mmsns.qpic.cn/a', 'https://example.test/?q=qpic.cn', 'https://evilqpic.cn/',
+    'https://mmsns.qpic.cn.bad.example', 'https://user@mmsns.qpic.cn/', 'https://mmsns.qpic.cn:7777/x']) {
+    assert.equal(momentsCDN(invalid), '')
+    await assert.rejects(momentsOpenResponse(invalid, {}, options))
+  }
+  await assert.rejects(momentsOpenResponse(address, {}, {...options, primary: async () => { throw Error('ETIMEDOUT') }}))
+  assert.equal(calls.length, 1)
+  assert.equal(momentsConnectionCode(Error('certificate has expired')), 'TLS_DATE')
+  assert.equal(momentsConnectionCode(Error('unable to verify the first certificate')), 'TLS_CHAIN')
+})
+
+test('preview checks read only status, destroy streams and skip non-media origins', async () => {
+  const { momentsCheckCover } = helpers()
+  const address = 'https://mmsns.qpic.cn/f/150'
+  const controller = new AbortController()
+  for (const [statusCode, expected] of [[206, 'reachable'], [200, 'reachable'], [401, 'denied'], [404, 'gone'], [429, 'limited'], [500, 'other']]) {
+    let destroyed = false
+    const result = await momentsCheckCover(address, controller.signal, async (url, headers) => {
+      assert.equal(headers.Range, 'bytes=0-31')
+      assert.equal(url, address)
+      return {statusCode, on() {}, destroy() {destroyed = true}}
+    })
+    assert.equal(result, expected)
+    assert.equal(destroyed, true)
+  }
+  assert.equal(await momentsCheckCover('https://example.test/a', controller.signal, () => assert.fail()), 'skipped')
+  controller.abort()
+  assert.equal(await momentsCheckCover(address, controller.signal, () => assert.fail()), 'skipped')
+})
+
+test('sample excludes originals and videos, caps concurrency and stops on rate limits', async () => {
+  const { momentsQueueCover, momentsCheckBatch, momentsProbeCounts } = helpers()
+  const state = {
+    pending: [], failures: 0, otherItems: 0, controller: new AbortController(),
+    personal: {...momentsProbeCounts(), queued: 0}, others: {...momentsProbeCounts(), queued: 0},
+  }
+  const cover = 'https://mmsns.qpic.cn/cover'
+  const queue = item => momentsQueueCover(state, true, item, url => url.endsWith('.mp4'))
+  queue({url: cover, thumb: cover})
+  queue({thumb: cover + '.mp4'})
+  queue({thumb: 'https://example.test/cover'})
+  for (let i = 0; i < 2000; i++) queue({thumb: cover + i})
+  assert.equal(state.personal.skipped, 3)
+  assert.equal(state.pending.length, 1497)
+  let calls = 0
+  await momentsCheckBatch(state, async () => ++calls === 1 ? 'limited' : 'gone')
+  assert.equal(calls, 2)
+  assert.equal(state.stopReason, 'limited')
+  assert.equal(state.personal.gone, 1)
+})
+
+test('account cache index checks exact names and avoids symlinks or unrelated files', async t => {
+  const { momentsLocalIndex, momentsCacheMatch } = helpers()
+  const {context, create} = await fixture(t)
+  const account = context.accountDir
+  const cache = join(account, 'cache', '2024-05', 'Sns', 'Img', base.slice(0, 2))
+  const path = await create(join(cache, base.slice(2)))
+  await create(join(cache, base.slice(2) + '.tmp'))
+  await symlink(path, join(cache, other.slice(2)))
+  const index = await momentsLocalIndex({
+    configService: {getMyWxidCleaned: () => 'me', get: () => 'root', getAccountDir: () => account},
+  })
+  assert.equal(index.size, 1)
+  assert.equal(index.get(base).length, 1)
+  assert.equal(momentsCacheMatch(index, {md5: base}), true)
+  assert.equal(momentsCacheMatch(index, {md5: other}), false)
 })

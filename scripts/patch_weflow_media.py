@@ -143,7 +143,43 @@ def moments_main(source):
         "(makeMomentsChecker(oj,ej))),r.ipcMain.handle(`sns:getTimeline`,")
     source = replace(source, "console.error(`[SnsService] 图片解密失败: 原始mime=${c}, 解密后mime=${l}, key=${n}`)",
         "console.error('[SnsService] 无法识别图片格式')")
-    return source + helper("moments-check")
+
+    source = section(source, "QA=(e,t,n=!1)=>{if(!e)return e;let r=e.replace(", ",$A=(e,t=",
+                     "QA=momentsAddress")
+    source = replace(source, "return{success:!1,status:i.status,error:i.error}}async downloadImage",
+        "return{success:!1,status:i.status,error:i.error,channel:momentsCDN(e)||'其他'}}async downloadImage")
+    # Keep the existing image and video handlers. Only change transport,
+    # resource cleanup and filesystem writes.
+    source = section(source,
+        'let t=require("https"),o=new URL(e),s=require("fs"),c=s.createWriteStream(a),l=',
+        "e.pipe(c),c.on(`finish`",
+        """const s=require('node:fs');
+        const fail=cause=>{s.unlink(a,()=>{});r(momentsResponseError(cause))};
+        momentsReceive(e,{'User-Agent':'MicroMessenger Client',Accept:'*/*'},e=>{
+          if(e.statusCode!==200&&e.statusCode!==206){
+            e.destroy();r({success:false,status:e.statusCode,error:'HTTP '+e.statusCode});return
+          }
+          const c=s.createWriteStream(a,{flags:'wx',mode:0o600});
+          c.on('error',cause=>{e.destroy();fail(cause)});
+          e.on('error',()=>c.destroy());
+          """)
+    source = section(source, '});u.on(`error`,e=>{s.unlink(a,',
+        'let r=[],o=e,s=e.headers[`content-encoding`];',
+        """},fail)}catch(cause){r(momentsResponseError(cause))}}):new Promise(t=>{
+        const a=require('node:zlib');
+        momentsReceive(e,{'User-Agent':'MicroMessenger Client',Accept:'*/*',
+          'Accept-Encoding':'gzip, deflate, br','Accept-Language':'zh-CN,zh;q=0.9'},e=>{
+        if(e.statusCode!==200&&e.statusCode!==206){
+          e.destroy();t({success:false,status:e.statusCode,error:'HTTP '+e.statusCode});return
+        }""")
+    source = section(source,
+        'o.on(`error`,e=>t({success:!1,error:e.message}))});c.on(`error`,e=>t({success:!1,error:e.message})),c.setTimeout',
+        'isValidImageBuffer(e){',
+        """o.on('error',cause=>t(momentsResponseError(cause)))},cause=>t(momentsResponseError(cause)))})}""")
+    source = replace(source, "try{await(0,v.writeFile)(i,s)}catch(e){console.warn(`[SnsService] 写入缓存失败: ${i}`,e)}",
+        "try{await snsSaveVideo(i,s)}catch{console.warn('[SnsService] 图片缓存写入失败')}")
+    return source + helper("moments-check") + helper("moments-transport") + helper("moments-sample") + helper("moments-cache")
+
 
 
 def moments_preload(source):
@@ -158,6 +194,8 @@ def moments_view(source):
         "R=result=>{explanation.current=result?.detail||momentsStage(result);momentsRetryable(result)")
     source = replace(source, 'title:i+"，点击重试",',
         """title:(explanation.current||i)+"，点击重试","aria-description":explanation.current,""")
+    source = replace(source, '"aria-label":i+"，点击重试"',
+        """"aria-label":i+"，点击重试"+(explanation.current&&explanation.current!==i?"（"+explanation.current+"）":"")""")
     return source
 
 
