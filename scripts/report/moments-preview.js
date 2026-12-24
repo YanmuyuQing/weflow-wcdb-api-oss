@@ -51,20 +51,25 @@ async function snsRequestMedia(url, alternate, key, previousKey, cancelled = () 
   }
   const primary = await request(url)
   if (primary.success || cancelled() || Number(primary.status) === 429) return primary
-  const original = !alternate || alternate === url ? primary : await request(alternate)
-  if (original.success) return {...original, usedOriginal: true}
-  if (Number(original.status) === 429) return original
+  // A recorded cover is generally much smaller than the original video.
+  const attempts = []
   for (const address of alternatives.slice(0, 2)) {
-    if (cancelled()) break
+    if (cancelled()) return primary
     if (!address || address === url || address === alternate) continue
     const result = await request(address, true)
     if (result.success) return {...result, usedAlternative: true}
     if (Number(result.status) === 429) return result
+    attempts.push('备用封面 ' + momentsStage(result))
   }
-  if (primary === original) return primary
-  const best = momentsRetryable(primary) && !momentsRetryable(original) && Number(original.status) !== 429
-    ? primary : original
-  return {...best, detail: '封面 ' + momentsStage(primary) + ' · 原文件 ' + momentsStage(original)}
+  if (cancelled()) return primary
+  const original = !alternate || alternate === url ? primary : await request(alternate)
+  if (original.success) return {...original, usedOriginal: true}
+  if (Number(original.status) === 429) return original
+  if (primary === original && !attempts.length) return primary
+  const best = momentsRetryable(primary) && !momentsRetryable(original) ? primary : original
+  const detail = ['封面 ' + momentsStage(primary), ...attempts]
+  if (primary !== original) detail.push('原文件 ' + momentsStage(original))
+  return {...best, detail: detail.join(' · ')}
 }
 
 function momentsDisplaySource(result, video, primaryIsOriginal) {

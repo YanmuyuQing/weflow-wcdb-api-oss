@@ -13,6 +13,7 @@ function momentsReferences(xml, media) {
     const data = row[1]
     if (/<media\b/i.test(data)) return null
     const raw = []
+    const checksums = {}
     const ids = new Set()
     const candidates = new Set()
     const mediaId = decode(/<id\b[^>]*>([^<]*|<!\[CDATA\[[\s\S]*?\]\]>)<\/id>/i.exec(data)?.[1] || '')
@@ -28,7 +29,17 @@ function momentsReferences(xml, media) {
       if (!momentsWebAddress(address)) continue
       if (/^(thumb|url)$/i.test(tag[1])) {
         const md5 = /\bmd5\s*=\s*["']([a-f0-9]{32})["']/i.exec(tag[2])?.[1]
-        if (md5) ids.add(md5.toLowerCase())
+        if (md5) {
+          const field = tag[1].toLowerCase()
+          ids.add(md5.toLowerCase())
+          const item = media[index]
+          const token = field === 'thumb' ? item?.thumbToken || item?.token : item?.token
+          const recorded = momentsAddress(item?.[field])
+          if (recorded === address || recorded === momentsAddress(value, token) ||
+              (field === 'url' && recorded === momentsAddress(value, token, true))) {
+            checksums[field] = Object.hasOwn(checksums, field) ? null : md5.toLowerCase()
+          }
+        }
         raw.push(value)
         if (known.has(address.split(/[?#]/)[0])) matches = true
       } else if (['图片', '视频封面'].includes(momentsCDN(address)) && !known.has(address.split(/[?#]/)[0]) &&
@@ -36,6 +47,6 @@ function momentsReferences(xml, media) {
         candidates.add(address)
       }
     }
-    return matches ? {ids: [...ids], raw, alternatives: [...candidates].slice(0, 2)} : null
+    return matches ? {ids: [...ids], raw, checksums, alternatives: [...candidates].slice(0, 2)} : null
   })
 }

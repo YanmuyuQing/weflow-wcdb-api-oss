@@ -25,10 +25,11 @@ function MomentsCheckButton() {
       cancel()
     }
   }, [!!scan])
-  const run = async (online = false) => {
+  const run = async (mode = 'start') => {
+    const online = mode === 'sample'
     const token = ++generation.current
     setScan({running: true})
-    let action = online ? 'sample' : 'start'
+    let action = mode
     try {
       while (generation.current === token) {
         const result = await window.electronAPI.sns.checkMedia(action)
@@ -63,9 +64,11 @@ function MomentsCheckButton() {
     ],
   }, label)
   const sample = scan?.sample
+  const copies = scan?.copies
   const summary = sample ? (sample.reason === 'limited' ? '请求受限，已停止' :
     sample.reason === 'offline' ? '连续异常，已停止' :
     scan.running ? '正在核验封面 · ' + scan.all.posts.toLocaleString('zh-CN') + ' 条动态' : '封面核验完成') :
+    copies?.comparing ? (scan.running ? '正在比对已下载文件' : '本地副本核对完成') :
     scan?.failed ? '检查中断，请重试' : scan?.running ?
     '正在检查 ' + (scan.all?.posts || 0).toLocaleString('zh-CN') + ' 条动态' : '本地媒体检查完成'
   if (!window.electronAPI?.sns?.checkMedia) return null
@@ -77,12 +80,21 @@ function MomentsCheckButton() {
         x.jsx('strong', {role: 'status', children: summary}),
         x.jsx('button', {type: 'button', onClick: close, children: scan.running ? '停止' : '关闭'}),
       ]}),
-      scan.all && x.jsxs('div', {className: 'moments-check-results',
+      copies?.comparing ? x.jsxs('div', {className: 'moments-copy-counts', children: [
+        line('有文件校验值的媒体', copies.declared), line('已比对本机文件', copies.checked),
+        line('已跳过文件', copies.skipped), line('匹配缺失的缓存', copies.matched),
+        line('已补全缓存', copies.added), line('写入失败', copies.failed),
+        copies.limited && x.jsx('p',{children:'已达到本次文件数或大小上限，部分文件已跳过。'}),
+      ]}) : scan.all && x.jsxs('div', {className: 'moments-check-results',
         children: sample ? [network('我的封面', sample.personal), network('其他抽样', sample.others)] : [section('全部朋友圈', scan.all), section('我的朋友圈', scan.mine)]}),
-      x.jsx('p', {children: sample ? '只检查微信封面请求的响应。响应成功仍需打开图片确认。未检查的视频和原文件不计入失败。' : '只核对地址和缓存记录，不下载媒体。已核对 ' + (scan.indexed || 0).toLocaleString('zh-CN') + ' 个微信缓存标识。没有缓存仍可能正常显示。'}),
+      x.jsx('p', {children: copies?.comparing ? '只核对本机已有的普通图片和视频，跳过云端占位文件、未完成和格式不支持的文件。补全后请在原预览处点击重试。' : sample ? '只检查微信封面请求的响应。响应成功仍需打开图片确认。未检查的视频和原文件不计入失败。' : '只核对地址和缓存记录，不下载媒体。已核对 ' + (scan.indexed || 0).toLocaleString('zh-CN') + ' 个微信缓存标识。没有缓存仍可能正常显示。'}),
       !scan.running && !scan.failed && !sample && x.jsxs('div', {className:'moments-check-action', children:[
-        x.jsx('button', {type: 'button', onClick: () => run(true), children: '联网核验封面'}),
+        x.jsx('button', {type: 'button', onClick: () => run('sample'), children: '联网核验封面'}),
         x.jsx('p', {children:'仅访问微信媒体服务，最多检查自己的 1,500 个封面，另抽查 200 个。随时可以停止。'}),
+      ]}),
+      !scan.running && !scan.failed && !sample && !copies && x.jsxs('div', {className:'moments-check-action', children:[
+        x.jsx('button', {type: 'button', onClick: () => run('copies'), children: '核对并补全本地缓存'}),
+        x.jsx('p', {children:'按文件校验值比对当前账号的本机副本。仅新增缺少的 WeFlow 缓存，不修改微信文件。'}),
       ]}),
       scan.failed && x.jsx('button', {type: 'button', onClick: () => run(), children: '重新检查'}),
     ]}),

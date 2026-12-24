@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { mkdtemp, mkdir, writeFile, realpath, rm, symlink } from 'node:fs/promises'
-import { readFileSync } from 'node:fs'
+import { readFileSync, existsSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -11,8 +11,8 @@ import {setTimeout as pause} from 'node:timers/promises'
 import vm from 'node:vm'
 
 function helpers(api = {}) {
-  const context = { require: createRequire(import.meta.url), URL, AbortSignal, AbortController, setTimeout, clearTimeout, window: { electronAPI: api } }
-  for (const name of ['chat-files', 'chat-preview', 'moments-check', 'moments-preview', 'moments-cache', 'moments-transport', 'moments-sample', 'moments-references']) {
+  const context = { Buffer, require: createRequire(import.meta.url), URL, AbortSignal, AbortController, setTimeout, clearTimeout, window: { electronAPI: api } }
+  for (const name of ['chat-files', 'chat-preview', 'moments-check', 'moments-preview', 'moments-cache', 'moments-transport', 'moments-sample', 'moments-references', 'moments-copies']) {
     const file = new URL('../scripts/report/' + name + '.js', import.meta.url)
     vm.runInNewContext(readFileSync(file, 'utf8'), context)
   }
@@ -290,7 +290,8 @@ test('backup covers stay with their own media item and never receive original cr
   assert.equal(context.momentsReferences(xml, [media[1], media[0]])[0], null)
   const result = await context.snsRequestMedia('cover', source, 'private', 'previous', () => false, [mirror])
   assert.equal(result.success, true)
-  assert.deepEqual({...calls[2]}, {url: mirror})
+  assert.equal(calls.length, 2)
+  assert.deepEqual({...calls[1]}, {url: mirror})
 })
 
 test('alternate covers are not requested after cancellation or throttling', async () => {
@@ -343,4 +344,130 @@ test('source descriptions distinguish recovered previews without exposing addres
   assert.equal(momentsDisplaySource({usedAlternative: true}, true), '朋友圈备用封面')
   assert.equal(momentsDisplaySource({videoPath: '/private'}, true), '朋友圈视频帧预览')
   assert.equal(momentsDisplaySource({usedOriginal: true}, false), '朋友圈原图预览')
+})
+
+async function copyFixture(t) {
+  const {context, create} = await fixture(t)
+  const dir = context.accountDir
+  const root = join(dir, 'cache', '2024-01', 'Sns', 'Video', base.slice(0, 2))
+  const cache = join(dir, 'output')
+  await mkdir(cache)
+  const bytes = Buffer.from('000000146674797069736f6d0000020069736f6d', 'hex')
+  const hash = createHash('md5').update(bytes).digest('hex')
+  const input = await create(join(root, base.slice(2) + '.mp4'), bytes)
+  const target = join(cache, other + '.mp4')
+  const raw = 'https://vweixin.tc.qq.com/test.mp4?variant=1'
+  const media = {url: raw + '&token=fixture&idx=1', token: 'fixture'}
+  const xml = '<mediaList><media><url md5="' + hash + '">' + raw + '</url></media></mediaList>'
+  const service = {
+    configService: {getMyWxidCleaned: () => 'me', get: () => 'db', getAccountDir: () => dir},
+    getContactCacheScope: () => 'active',
+    getSnsCacheDir: () => cache,
+    getCacheFilePath: () => target,
+    getTimeline: async () => ({success: true, timeline: [{id: '1', username: 'me', media: [media], rawXml: xml}]}),
+  }
+  const sender = {isDestroyed: () => false}
+  const helpersApi = helpers()
+  const scan = helpersApi.makeMomentsChecker(service, () => true)
+  return {input, target, bytes, hash, scan, service, sender, helpersApi, media, xml}
+}
+
+test('local repair checks exact bytes, keeps the source independent and adds only missing entries', async t => {
+  const {input, target, bytes, scan, sender} = await copyFixture(t)
+  const initial = await scan(sender, 'start')
+  assert.equal(initial.done, true)
+  assert.equal(existsSync(target), false)
+  const progress = await scan(sender, 'copies')
+  assert.equal(progress.done, false)
+  assert.equal(progress.copies.declared, 1)
+  assert.equal(existsSync(target), false)
+  const result = await scan(sender, 'next')
+  assert.equal(result.done, true)
+  assert.equal(result.copies.checked, 1)
+  assert.equal(result.copies.matched, 1)
+  assert.equal(result.copies.added, 1)
+  assert.ok(readFileSync(target).equals(bytes))
+  assert.notEqual(statSync(input).ino, statSync(target).ino)
+  assert.doesNotMatch(JSON.stringify(result), /fixture|mp4|cache\/|token=|https:/)
+  await scan(sender, 'copies')
+  assert.equal((await scan(sender, 'next')).copies.added, 0)
+})
+
+test('a concurrent download, changed source, or account change cannot be overwritten by local repair', async t => {
+  const {input, target, bytes, scan, sender, service} = await copyFixture(t)
+  await scan(sender, 'copies')
+  await writeFile(input, Buffer.concat([bytes, Buffer.alloc(2)]))
+  const mismatch = await scan(sender, 'next')
+  assert.equal(mismatch.copies.matched, 0)
+  assert.equal(existsSync(target), false)
+  await writeFile(input, bytes)
+  await scan(sender, 'copies')
+  const active = service.getContactCacheScope
+  service.getContactCacheScope = () => 'changed'
+  assert.equal((await scan(sender, 'next')).failed, true)
+  assert.equal(existsSync(target), false)
+  service.getContactCacheScope = active
+  await scan(sender, 'copies')
+  await writeFile(target, 'came from network')
+  const raced = await scan(sender, 'next')
+  assert.equal(raced.copies.added, 0)
+  assert.equal(readFileSync(target, 'utf8'), 'came from network')
+  assert.ok(readFileSync(input).equals(bytes))
+})
+
+test('duplicate or mismatched checksums cannot claim another item or a missing target', async t => {
+  const {hash, service, helpersApi, media, xml} = await copyFixture(t)
+  const {momentsReferences, momentsCopyClaims, momentsCopyPlan, momentsBeginCopies} = helpersApi
+  const mismatched = momentsReferences(xml, [{...media, url: media.url + '&unexpected=1'}])[0]
+  assert.equal(mismatched.checksums.url, undefined)
+  const plan = momentsCopyPlan()
+  for (const checksum of [hash, other, hash]) {
+    momentsCopyClaims(plan, service.getCacheFilePath, new Set(), media, {checksums: {url: checksum}})
+  }
+  momentsBeginCopies(plan, new Map())
+  assert.equal(plan.wanted.size, 0)
+})
+
+test('poster recovery handles an image checksum separately, ignoring symlinks and corrupt files', async t => {
+  const {input, service, scan, sender, target} = await copyFixture(t)
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64')
+  const cover = input.replace('.mp4', '.jpg')
+  const hash = createHash('md5').update(bytes).digest('hex')
+  const address = 'https://vweixinthumb.tc.qq.com/cover'
+  const xml = '<mediaList><media><thumb md5="' + hash + '">' + address + '</thumb></media></mediaList>'
+  const poster = target.replace('.mp4', '.jpg')
+  service.getCacheFilePath = () => poster
+  service.getTimeline = async () => ({success: true, timeline: [
+    {id: '1', rawXml: xml, media: [{thumb: address}]},
+  ]})
+  service.isValidImageBuffer = data => data.subarray(0, 8).equals(bytes.subarray(0, 8))
+  const run = async () => {
+    await scan(sender, 'copies')
+    return (await scan(sender, 'next')).copies
+  }
+  const alt = join(dirname(input), other.slice(2) + '.jpg')
+  await writeFile(cover, 'corrupt image data')
+  await symlink(cover, alt)
+  const invalid = await run()
+  assert.equal(invalid.skipped, 1)
+  assert.equal(invalid.checked, 1)
+  assert.equal(invalid.added, 0)
+  await writeFile(cover, bytes)
+  assert.equal((await run()).added, 1)
+  assert.ok(readFileSync(poster).equals(bytes))
+})
+
+test('media-only scans omit comments and original diagnostics include separate backup failures', async () => {
+  const {momentsInspectPost, snsRequestMedia} = helpers({sns: {proxyImage: async request => ({
+    success: false, status: request.url === 'backup' ? 410 : 404, error: 'private text',
+  })}})
+  const item = momentsInspectPost({
+    type: 15, rawXml: '<mediaList/>', id: '1', comments: [{content: 'private'}],
+    media: [{thumb: 'http://mmsns.qpic.cn/t', thumbToken: 'fixture', url: 'https://vweixin.tc.qq.com/source'}],
+  })
+  assert.equal(item.media[0].thumb, 'https://mmsns.qpic.cn/t?token=fixture&idx=1')
+  assert.equal(item.comments, undefined)
+  const failure = await snsRequestMedia('cover', 'source', null, null, () => false, ['backup'])
+  assert.match(failure.detail, /封面 HTTP 404.*备用封面 HTTP 410.*原文件 HTTP 404/)
+  assert.doesNotMatch(failure.detail, /private/)
 })

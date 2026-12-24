@@ -191,7 +191,7 @@ def moments_main(source):
         source,
         "r.ipcMain.handle(`sns:getTimeline`,",
         "r.ipcMain.handle('sns:checkMedia', ((check)=>(event,action)=>check(event.sender,action))"
-        "(makeMomentsChecker(oj,ej))),r.ipcMain.handle(`sns:getTimeline`,",
+        "(makeMomentsChecker(oj,ej,(size,offset)=>oj.getMediaCheckPage(size,offset)))),r.ipcMain.handle(`sns:getTimeline`,",
     )
     source = replace(
         source,
@@ -213,6 +213,17 @@ def moments_main(source):
         "refs=momentsReferences(r,e.media),o=(e.media||[]).map((e,index)=>({"
         "...(refs[index]?.alternatives.length?{previewAlternatives:refs[index].alternatives}:{}),"
         "url:QA(e.url,e.token,n),thumb:QA(e.thumb,e.thumbToken||e.token,!1)",
+    )
+    source = replace(
+        source,
+        "getCacheFilePath(e){let n=o.default.createHash(",
+        "getMediaCheckPage(size,offset){return B.getSnsTimeline(size,offset)}"
+        "getCacheFilePath(e,folder){let n=o.default.createHash(",
+    )
+    source = replace(
+        source,
+        "(this.getSnsCacheDir(),`${n}${r}`)}migrateLegacyCacheFile",
+        "(folder||this.getSnsCacheDir(),`${n}${r}`)}migrateLegacyCacheFile",
     )
     # Keep the existing image and video handlers. Only change transport,
     # resource cleanup and filesystem writes.
@@ -274,6 +285,7 @@ def moments_main(source):
         + helper("moments-transport")
         + helper("moments-sample")
         + helper("moments-cache")
+        + helper("moments-copies")
         + helper("moments-references")
     )
 
@@ -293,7 +305,7 @@ def moments_view(source):
         raise ValueError("Unexpected preview fallback chain")
     source = source.replace(
         marker,
-        marker[:-1] + ",e.previewAlternatives);"
+        marker[:-1] + ",badPoster.current===e?[]:e.previewAlternatives);"
         "if(!t&&n?.success)previewSource.current=momentsDisplaySource(n,N,F===e.url)",
     )
     source = replace(
