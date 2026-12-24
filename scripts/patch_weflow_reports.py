@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Stage the 6.3.1 report UI and contact timeline fixes in a fresh directory.
+"""Stage the 6.3.1 report, timeline and macOS window fixes in a fresh directory.
 
 The corresponding native library must be built from this checkout. Only
 the specific 6.3.1 bundles used by the preceding local repairs are supported.
@@ -9,6 +9,7 @@ import argparse
 import json
 from pathlib import Path
 
+import patch_weflow_macos as macos
 from patch_weflow_sns_thumbnail_urls import sha256, stage_resized_entries
 
 HELPERS = Path(__file__).parent / "report"
@@ -19,6 +20,7 @@ DIALOG = "dist/assets/ContactSnsTimelineDialog-B9h7U6sl.js"
 VIEW = "dist/assets/AnnualReportWindow-DsU1vrIE.js"
 STYLE = "dist/assets/AnnualReportWindow-C_fkFdKM.css"
 DIGESTS = {
+    **macos.DIGESTS,
     FEED: "0844534b23c612ebb0acdc23faf9834f6aeb38027ccaa99e56adac6e3d1bc6a8",
     MAIN: "220338ee8930a87b720ac0aebf4165758252cac57409094b936b99daa2f6bb02",
     WORKER: "65820b810ea912e66cf96a346510226bc15390ce8a5a7b58f8e6adcbdd1b2972",
@@ -442,8 +444,16 @@ def patch(payload, entry):
         source = patch_dialog(source)
     elif entry in (MAIN, WORKER):
         source = patch_worker(source, entry == MAIN)
+        if entry == MAIN:
+            source = macos.patch_main(source)
+    elif entry == macos.SHELL:
+        source = macos.patch_shell(source)
+    elif entry == macos.SHELL_CSS:
+        source += "\n" + (HELPERS / "macos.css").read_text()
+    elif entry == macos.DUAL:
+        source = macos.patch_back_button(source)
     elif entry == VIEW:
-        source = patch_view(source)
+        source = macos.patch_back_button(patch_view(source))
     elif entry == STYLE:
         source += "\n" + (HELPERS / "report.css").read_text()
     return source.encode()

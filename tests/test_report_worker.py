@@ -46,6 +46,31 @@ class GuardTest(unittest.TestCase):
                 ui.patch(b"unknown", entry)
 
 
+@unittest.skipUnless(os.getenv("WEFLOW_TEST_APP"), "Requires source app")
+class WindowTest(unittest.TestCase):
+    def test_native_windows_keep_close_handler_and_leave_overlays_alone(self):
+        asar = Path(os.environ["WEFLOW_TEST_APP"]) / "Contents/Resources/app.asar"
+        original = read_packed_entry(asar, ui.MAIN)[3]
+        patched = ui.patch(original, ui.MAIN).decode()
+        self.assertEqual(patched.count("...weflowWindowChrome("), 8)
+        self.assertNotIn("setWindowButtonVisibility(!1)", patched)
+        source = original.decode()
+        for marker in ["width:344,height:114", "width:800,height:500", "i.on(`close`,e=>{if(v4||i!==P3)"]:
+            start = source.index(marker)
+            stop = source.index("})", start)
+            self.assertIn(source[start:stop + 2], patched)
+
+    def test_platform_gate_and_report_actions(self):
+        asar = Path(os.environ["WEFLOW_TEST_APP"]) / "Contents/Resources/app.asar"
+        shell = ui.patch(read_packed_entry(asar, ui.macos.SHELL)[3], ui.macos.SHELL).decode()
+        self.assertIn('window.electronAPI?.process?.platform==="darwin"', shell)
+        self.assertIn("if(r&&!weflowMac)return window.electronAPI.window.isMaximized()", shell)
+        self.assertIn("r&&!weflowMac?(0,P.jsxs)(`div`,{className:`title-window-controls`", shell)
+        for entry in [ui.VIEW, ui.macos.DUAL]:
+            source = ui.patch(read_packed_entry(asar, entry)[3], entry).decode()
+            self.assertEqual(source.count('"aria-label":"返回首页"'), 3)
+
+
 @unittest.skipUnless(
     os.getenv("WEFLOW_TEST_APP") and os.getenv("WEFLOW_API_LIB"), "Requires source app and native build"
 )

@@ -1,6 +1,6 @@
-# WeFlow 6.3.1 朋友圈和年度报告回归检查
+# WeFlow 6.3.1 朋友圈、年度报告及 macOS 窗口回归检查
 
-本目录的 JavaScript 和 CSS 由 `scripts/patch_weflow_reports.py` 嵌入本机应用的副本。脚本检查应用版本、ASAR 头、6 个目标资源的 SHA-256 和匹配位置。它只支持前序修复完成后的特定 6.3.1 构建。遇到不同构建时，需要重新核对宿主代码和接口。
+本目录的 JavaScript 和 CSS 由 `scripts/patch_weflow_reports.py` 嵌入本机应用的副本。脚本检查应用版本、ASAR 头、9 个目标资源的 SHA-256 和匹配位置。它只支持前序修复完成后的特定 6.3.1 构建。遇到不同构建时，需要重新核对宿主代码和接口。
 
 ## 数据口径
 
@@ -10,6 +10,10 @@
 - 私聊月份使用 1 到 12。通用汇总继续按年月分组。年度热力图从周一开始，凌晨时段为本地时间 0 时至 6 时前。
 - 一小时以上的空档（严格大于 3600 秒）开始一次新对话。统计对方发言后本人首次回复的用时，排除同秒和超过一小时的回复。连续天数按本地日历计算。
 
+## macOS 窗口
+
+主窗口、图片、视频、聊天记录、独立会话、账号向导、协议和报错核对使用系统窗口按钮。预留的左侧空间跟随系统提供的标题栏范围。保留原有的关闭确认、托盘行为和窗口拖动区域。年度、双人报告中的返回首页只切换页面。启动画面、通知浮窗及其他系统的窗口配置保持原样。
+
 ## 验证
 
 先按根目录说明构建 macOS 库。以下操作使用临时测试数据，不需要个人微信资料。原生测试要求同目录有配套的 `libWCDB.dylib`，并可加载 zstd。在仓库根目录执行以下命令。
@@ -18,7 +22,7 @@
 cp deps/macos/universal/libWCDB.dylib build-macos/
 export WEFLOW_API_LIB="$PWD/build-macos/libwcdb_api.dylib"
 python3 tests/test_sns_media_parser.py
-node --test tests/test_moments_ranking.mjs
+node --test tests/test_moments_ranking.mjs tests/test_macos_windows.mjs
 python3 -m unittest discover -s tests -p 'test_*.py'
 TZ=America/New_York python3 tests/test_report_integration.py
 TZ=Asia/Kathmandu python3 tests/test_report_integration.py
@@ -39,4 +43,6 @@ python3 scripts/patch_weflow_reports.py --app "$WEFLOW_TEST_APP" --output-dir ar
 node tests/test_agent_tool_stream.mjs --after artifacts/report-stage/app.asar
 ```
 
-输出目录中的 `app.asar` 和 `Info.plist` 需与新构建的原生库配套，并在应用副本上完成签名和验证。脚本不覆盖安装目录。测试 UI 时可用同秒发布的 121 条动态核对排行、列表和导出的条数，并检查空年份、长昵称、常用语和全部 11 张导出图片。
+输出目录中的 `app.asar` 和 `Info.plist` 需与新构建的原生库配套，并在应用副本上核对签名、启动和原有的钥匙串访问。更换启动程序的签名可能引发新的钥匙串授权提示。脚本不覆盖安装目录。测试 UI 时可用同秒发布的 121 条动态核对排行、列表和导出的条数，并检查空年份、长昵称、常用语和全部 11 张导出图片。
+
+在 macOS 上检查主窗口左上角的系统按钮、侧栏开关、标题栏拖动、双击缩放、全屏切换和最小化。检查 400 点宽图片窗口、420 点宽独立会话、深浅色模式和报告返回按钮。报告导出图不应出现窗口控件。
