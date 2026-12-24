@@ -14,6 +14,8 @@ from patch_weflow_sns_thumbnail_urls import sha256, stage_resized_entries
 
 HELPERS = Path(__file__).parent / "report"
 MAIN = "dist-electron/main.js"
+PRELOAD = "dist-electron/preload.js"
+DB_WORKER = "dist-electron/wcdbWorker.js"
 WORKER = "dist-electron/annualReportWorker.js"
 FEED = "dist/assets/SnsPage-x2hOGQms.js"
 DIALOG = "dist/assets/ContactSnsTimelineDialog-B9h7U6sl.js"
@@ -21,6 +23,8 @@ VIEW = "dist/assets/AnnualReportWindow-DsU1vrIE.js"
 STYLE = "dist/assets/AnnualReportWindow-C_fkFdKM.css"
 DIGESTS = {
     **macos.DIGESTS,
+    PRELOAD: "00cb0643aaceb71da0a6176de8e7eadaf36c109d11ae0ddec4ab548ad37b6440",
+    DB_WORKER: "78def51be80b435cb775c9b940d6679c76ad6c81bf5427f069556f76bcaca961",
     FEED: "0844534b23c612ebb0acdc23faf9834f6aeb38027ccaa99e56adac6e3d1bc6a8",
     MAIN: "220338ee8930a87b720ac0aebf4165758252cac57409094b936b99daa2f6bb02",
     WORKER: "65820b810ea912e66cf96a346510226bc15390ce8a5a7b58f8e6adcbdd1b2972",
@@ -113,6 +117,7 @@ def patch_dialog(source):
     # Remove the old nickname-only accumulator. Use row offsets for both the
     # visible feed and ranking so page boundaries cannot skip same-second posts.
     source = section(source, ",ae=e=>{let t=new Map,n=new Map;for(let r of e)", ";function Q(", "")
+    source = once(source, "Z=20,te=50,ne=15", "Z=20,te=100,ne=15")
     source = once(source, "e.likes.join(`、`)", "e.likes.map(momentLikeName).join(`、`)")
     source = once(source, "`${x}-${e.name}`", "`${x}-${e.key}`")
     source = once(source, "if(z.current)return;z.current=!0", "if(z.current&&!n)return;z.current=!0")
@@ -128,7 +133,7 @@ def patch_dialog(source):
         "let e=[],r,a=!0;for(;a;){let o=await window.electronAPI.sns.getTimeline",
         "W.current[t]=",
         """let o=await loadMomentsRanks(
-                       (size,offset)=>window.electronAPI.sns.getTimeline(size,offset,[t],""),te,
+                       (size,offset)=>window.electronAPI.sns.getTimeline(size,offset,[t],"",undefined,undefined,true),te,
                        ()=>i===H.current,count=>{F(count);if(n===null)L(count)});
                      if(!o||i!==H.current)return;let s=o.totalPosts;""",
     )
@@ -165,6 +170,82 @@ def patch_dialog(source):
     # Only the timeline response can say whether there is a next page.
     source = once(source, "(0,C.useEffect)(()=>{_!==null&&s.length>=_&&g(!1)},[s.length,_]),", "")
     return source + "\n" + (HELPERS / "moments-ranking.js").read_text()
+
+
+def patch_preview(source):
+    # A feed with video posts should not fetch every full video to draw its
+    # poster. Keep explicit preview and download actions on the original URL.
+    source = once(
+        source,
+        "F=e.thumb||e.url,I=t===7,R=e=>{e!==404&&e!==410&&m.current<2?"
+        "(m.current++,g(e=>e+1)):a(!0)}",
+        "badPoster=(0,C.useRef)(null),F=badPoster.current===e?e.url:e.thumb||e.url,I=t===7,"
+        "R=result=>{momentsRetryable(result)&&m.current<2?"
+        "(m.current++,g(e=>e+1)):a(momentsPreviewError(result))}",
+    )
+    source = once(
+        source,
+        "if(N){M(!0);let n=await snsRequestMedia(e.url,e.thumb,",
+        "if(N){M(!0);let n=await snsRequestMedia(F,e.url,",
+    )
+    source = once(source, "else R(n.status);M(!1)", "else R(n);M(!1)")
+    source = once(source, ":R(n.status),P&&", ":R(n),P&&")
+    source = once(
+        source,
+        "onError:()=>{!u&&!N&&R()}",
+        """onError:()=>{
+           if(u)return;
+           if(e.url&&F!==e.url&&badPoster.current!==e){
+             badPoster.current=e;y("");g(value=>value+1);
+           }else R({invalid:true});
+        }""",
+    )
+    source = once(
+        source,
+        "m.current=0,a(!1),g(e=>e+1)},title:`点击重试`",
+        """m.current=0,badPoster.current=null,y(""),a(!1),g(e=>e+1)},title:i+"，点击重试",
+        role:"button",tabIndex:0,"aria-label":i+"，点击重试",
+        onKeyDown:event=>{if(event.key==="Enter"||event.key===" "){
+          event.preventDefault();event.stopPropagation();event.currentTarget.click();
+        }}""",
+    )
+    source = once(source, "children:`加载失败，点击重试`", 'children:i+"，点击重试"')
+    return source + "\n" + (HELPERS / "moments-preview.js").read_text()
+
+
+def patch_rank_transport(source, entry):
+    # A single, strictly boolean last parameter opts into smaller responses.
+    # Keep all the existing request filters and the normal feed/export shape.
+    if entry == PRELOAD:
+        return once(
+            source,
+            "getTimeline:(t,n,r,i,a,o)=>e.ipcRenderer.invoke(`sns:getTimeline`,t,n,r,i,a,o)",
+            "getTimeline:(t,n,r,i,a,o,ranks)=>e.ipcRenderer.invoke(`sns:getTimeline`,t,n,r,i,a,o,ranks===true)",
+        )
+    if entry == DB_WORKER:
+        source = once(
+            source,
+            "case`getSnsTimeline`:t=await L.getSnsTimeline(i.limit,i.offset,i.usernames,i.keyword,i.startTime,i.endTime);break;",
+            "case`getSnsTimeline`:t=await L.getSnsTimeline(i.limit,i.offset,i.usernames,i.keyword,i.startTime,i.endTime);"
+            "if(i.ranks===true)t=momentsRankPage(t);break;",
+        )
+        return source + "\n" + (HELPERS / "moments-projection.js").read_text()
+    source = once(
+        source,
+        "`sns:getTimeline`,async(e,t,n,r,i,a,o)=>oj.getTimeline(t,n,r,i,a,o)",
+        "`sns:getTimeline`,async(e,t,n,r,i,a,o,ranks)=>oj.getTimeline(t,n,r,i,a,o,ranks===true)",
+    )
+    source = once(
+        source,
+        "async getTimeline(e=20,t=0,n,r,i,a){let o=await B.getSnsTimeline(e,t,n,r,i,a);",
+        "async getTimeline(e=20,t=0,n,r,i,a,ranks=false){let o=await B.getSnsTimeline(e,t,n,r,i,a,ranks);"
+        "if(ranks===true)return o;",
+    )
+    return once(
+        source,
+        "async getSnsTimeline(e,t,n,r,i,a){return this.callWorker(`getSnsTimeline`,{limit:e,offset:t,",
+        "async getSnsTimeline(e,t,n,r,i,a,ranks=false){return this.callWorker(`getSnsTimeline`,{ranks,limit:e,offset:t,",
+    )
 
 
 def patch_worker(source, main):
@@ -441,11 +522,13 @@ def patch(payload, entry):
     if entry == FEED:
         source = patch_feed(source)
     elif entry == DIALOG:
-        source = patch_dialog(source)
+        source = patch_preview(patch_dialog(source))
     elif entry in (MAIN, WORKER):
         source = patch_worker(source, entry == MAIN)
         if entry == MAIN:
-            source = macos.patch_main(source)
+            source = macos.patch_main(patch_rank_transport(source, entry))
+    elif entry in (PRELOAD, DB_WORKER):
+        source = patch_rank_transport(source, entry)
     elif entry == macos.SHELL:
         source = macos.patch_shell(source)
     elif entry == macos.SHELL_CSS:

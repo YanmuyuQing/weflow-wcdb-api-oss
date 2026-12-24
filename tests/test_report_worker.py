@@ -39,6 +39,18 @@ worker.on("message", event => {
 """
 
 
+# Run just the extra reads inside a disposable copy of the real report
+# worker. This keeps WeFlow's normal initialization and account lifecycle.
+TIMELINE_READS = """
+if (!e.success) throw Error(e.error)
+const query = {limit:100, offset:0, usernames:["me"], keyword:""}
+const full = await h.callWorker("getSnsTimeline", query)
+const rank = await h.callWorker("getSnsTimeline", {...query, ranks:true})
+const next = await h.callWorker("getSnsTimeline", {...query, offset:2, ranks:true})
+e.data = {full, rank, next}
+"""
+
+
 class GuardTest(unittest.TestCase):
     def test_unknown_entries_are_rejected(self):
         for entry in ui.DIGESTS:
@@ -82,14 +94,13 @@ class WorkerTest(unittest.TestCase):
         cls.root = Path(temp.name)
         cls.lib = Path(os.environ["WEFLOW_API_LIB"]).resolve()
         asar = Path(os.environ["WEFLOW_TEST_APP"]) / "Contents/Resources/app.asar"
-        for entry in (*ui.DIGESTS, "dist-electron/wcdbWorker.js"):
+        for entry in ui.DIGESTS:
             payload = read_packed_entry(asar, entry)[3]
-            if entry in ui.DIGESTS:
-                payload = ui.patch(payload, entry)
+            payload = ui.patch(payload, entry)
             if entry.endswith(".js"):
                 kind = "module" if entry.startswith("dist/") else "commonjs"
                 subprocess.run(["node", "--check", f"--input-type={kind}"], input=payload, check=True)
-            if entry in (ui.WORKER, "dist-electron/wcdbWorker.js"):
+            if entry in (ui.WORKER, ui.DB_WORKER):
                 (cls.root / Path(entry).name).write_bytes(payload)
         db = Fixture(cls.lib, cls.root / "me/db_storage")
         try:
@@ -112,6 +123,33 @@ class WorkerTest(unittest.TestCase):
             text=True,
         )
         return json.loads(output.strip().splitlines()[-1])
+
+    def test_rank_transport_omits_media_and_text_in_real_worker(self):
+        source = (self.root / "annualReportWorker.js").read_text()
+        marker = "l.parentPort?.postMessage({type:`annualReport:result`,data:e})"
+        self.assertEqual(source.count(marker), 1)
+        (self.root / "checkRank.js").write_text(source.replace(marker, TIMELINE_READS + marker))
+        runner = RUN_WORKER.replace("annualReportWorker.js", "checkRank.js")
+        output = subprocess.check_output(
+            ["node", "-e", runner, str(self.root), str(self.lib.parent), "2024"],
+            cwd=self.root, timeout=45, text=True,
+        )
+        result = json.loads(output.strip().splitlines()[-1])
+        full = result["full"]["timeline"]
+        rank = result["rank"]["timeline"]
+        self.assertEqual(len(rank), 3)
+        self.assertEqual(result["next"]["timeline"], rank[2:])
+        for post, compact in zip(full, rank):
+            self.assertIn("rawXml", post)
+            self.assertEqual(set(compact), {"id", "createTime", "likeUsers", "comments"})
+            self.assertEqual(compact["id"], post["id"])
+            self.assertEqual(compact["createTime"], post["createTime"])
+            self.assertEqual(compact["likeUsers"], post["likeUsers"])
+            self.assertEqual(compact["comments"], [
+                {k: row[k] for k in ("username", "nickname")} for row in post["comments"]
+            ])
+        self.assertEqual(rank[-1]["comments"][0]["username"], "c")
+        self.assertLess(len(json.dumps(rank)), len(json.dumps(full)) / 2)
 
     def test_worker_report(self):
         data = self.report(2024)

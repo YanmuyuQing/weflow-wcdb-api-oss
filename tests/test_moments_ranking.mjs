@@ -6,7 +6,7 @@ import test from 'node:test'
 import vm from 'node:vm'
 
 const helpers = {}
-for (const name of ['moments-ranking', 'moments-counts', 'moments-page']) {
+for (const name of ['moments-ranking', 'moments-counts', 'moments-page', 'moments-projection', 'moments-preview']) {
   const url = new URL('../scripts/report/' + name + '.js', import.meta.url)
   vm.runInNewContext(readFileSync(url, 'utf8'), helpers)
 }
@@ -301,4 +301,36 @@ test('an account switch discards a late query and a failed cache write keeps fre
   }
   assert.equal((await fresh.run()).state, 'completed')
   assert.equal(fresh.log.rows[0].postCount, 6)
+})
+
+test('compact rank responses preserve identities, comment counts and legacy names', async () => {
+  const { momentsRankPage } = helpers
+  const extra = { content: 'private-text', media: [{ url: 'private-url' }], rawXml: 'private-xml' }
+  const original = {
+    success: true,
+    timeline: [
+      { tid: '1', createTime: 1, likes: ['old'], ...extra },
+      { id: '2', createTime: 2, ...extra, likeUsers: [{ username: 'id', nickname: 'old', ...extra }],
+        comments: [1, 2].map(() => ({ username: 'id', nickname: 'old', ...extra })) },
+    ],
+  }
+  const compact = momentsRankPage(original)
+  assert.doesNotMatch(JSON.stringify(compact), /private/)
+  const ranks = (data) => loadMomentsRanks(async () => data, 100, () => true, () => {})
+  assert.deepEqual(await ranks(compact), await ranks(original))
+  assert.equal((await ranks(compact)).comments[0].count, 2)
+  const failure = { success: false, error: 'read failed' }
+  assert.equal(momentsRankPage(failure), failure)
+})
+
+test('media errors distinguish transient failures without exposing addresses or looping on unavailable assets', () => {
+  const { momentsRetryable, momentsPreviewError } = helpers
+  for (const status of [401, 403, 404, 410, 429]) assert.equal(momentsRetryable({ status }), false)
+  for (const status of [408, 500, 502]) assert.equal(momentsRetryable({ status }), true)
+  assert.equal(momentsRetryable({ invalid: true }), false)
+  assert.equal(momentsRetryable({ error: '无法识别图片格式' }), false)
+  assert.match(momentsPreviewError({ status: 404 }), /不可用/)
+  assert.match(momentsPreviewError({ status: 403 }), /受限/)
+  assert.match(momentsPreviewError({ error: 'ETIMEDOUT' }), /超时/)
+  assert.doesNotMatch(momentsPreviewError({ error: 'https://example.test/private' }), /private|https/)
 })
