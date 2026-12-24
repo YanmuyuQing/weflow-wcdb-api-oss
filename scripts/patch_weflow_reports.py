@@ -64,6 +64,46 @@ def patch_feed(source):
         "let seen=new Set(nn.current.map(p=>p.id)),fresh=u.timeline.filter(p=>!seen.has(p.id));"
         "if(!fresh.length){m(!1);return}let e=[...nn.current,...fresh].sort(",
     )
+    # IndexedDB used to suppress every refresh once a contact had a count.
+    # Bind the query and the write to the same account and generation. A
+    # manual refresh also keeps the last good snapshot while the query runs.
+    source = once(source, "l=t?{}:a?.counts||{}", "l=a?.counts||{}")
+    source = section(
+        source,
+        "ar=(0,b.useCallback)(async(e,t)=>{let n=t?.force===!0,r=e.map(",
+        ",or=(0,b.useCallback)(async e=>{let t=e?.forceCounts",
+        """ar=(0,b.useCallback)(async(contacts,{scope,cached,force})=>{
+            $(!0);
+            const generation=++vn.current;
+            const job=ye({sourcePage:"sns",title:"朋友圈联系人计数",detail:"正在核对朋友圈条数",cancelable:true});
+            W.current=job;
+            const result=await syncMomentsCounts(contacts,cached,{
+                query:()=>window.electronAPI.sns.getUserPostCounts(force?{forceRefresh:true}:undefined),
+                current:()=>generation===vn.current&&scope===fn.current,
+                cancelled:()=>be(job),progress:O,update:D,sort:q,persist:counts=>oe(scope,counts)
+            });
+            if(W.current===job){
+                W.current=null;
+                y(job,result?.state||"canceled",{detail:result?.detail||"页面已刷新"});
+            }
+        },[q,$])""",
+    )
+    source = section(
+        source,
+        "let ce=new Set(h.filter(e=>e.postCountStatus===",
+        "U.current===r&&(U.current=null),y(r,`completed`",
+        "h.length>0&&ar(h,{scope:e,cached:l,force:t}),",
+    )
+    source = section(
+        source,
+        "hr=(0,b.useCallback)(()=>{At(!0),$(!0);let e=rn.current;",
+        "Promise.allSettled([Q({reset:!0}),Z({force:!0}),or(",
+        "hr=(0,b.useCallback)(()=>{At(!0),$(!0);",
+    )
+    source = once(
+        source, "children:d.running?`朋友圈条数统计中", "children:d.message||(d.running?`朋友圈条数统计中"
+    )
+    source = once(source, "`朋友圈条数已统计 ${d.total}/${d.total}`", "`朋友圈条数已统计 ${d.resolved}/${d.total}`)")
     return source + "\n" + (HELPERS / "moments-page.js").read_text()
 
 
@@ -106,6 +146,22 @@ def patch_dialog(source):
         "{reset:!0}))},[J,q,K,G])",
         "{reset:!0}));return ()=>{++B.current;++H.current;++V.current}},[J,q,K,G])",
     )
+    # A completed scan is authoritative even when a stale count was passed
+    # to the dialog or a slower per-contact count request is still in flight.
+    source = once(
+        source,
+        "D(o.likes),k(o.comments),F(s),L(s),N(null)",
+        "++V.current,b(!1),v(s),D(o.likes),k(o.comments),F(s),L(s),N(null)",
+    )
+    source = once(
+        source,
+        "children:[A&&(0,w.jsxs)(`div`,{className:`contact-sns-dialog-rank-loading`",
+        'children:[!A&&!M&&P>0&&(0,w.jsx)("div",{className:"contact-sns-dialog-rank-loading",'
+        'children:"已统计 "+P.toLocaleString()+" 条动态"}),'
+        "A&&(0,w.jsxs)(`div`,{className:`contact-sns-dialog-rank-loading`",
+    )
+    # Only the timeline response can say whether there is a next page.
+    source = once(source, "(0,C.useEffect)(()=>{_!==null&&s.length>=_&&g(!1)},[s.length,_]),", "")
     return source + "\n" + (HELPERS / "moments-ranking.js").read_text()
 
 

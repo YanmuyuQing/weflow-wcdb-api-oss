@@ -196,3 +196,109 @@ test('export supports pause and rejects an incomplete scan', async () => {
     /read failed/,
   )
 })
+
+test('legacy likes deduplicate by name without dropping repeated comments', async () => {
+  const row = {
+    id: 'first',
+    likes: ['A', { nickname: ' A ' }, null, 'A', { username: 'distinct', nickname: 'A' }],
+    comments: [{ nickname: 'A' }, { nickname: 'A' }],
+  }
+  const ranks = await loadMomentsRanks(
+    async () => ({ success: true, timeline: [row] }),
+    50,
+    () => true,
+    () => {},
+  )
+  assert.deepEqual(Array.from(ranks.likes, (p) => p.count), [1, 1])
+  assert.equal(ranks.comments[0].count, 2)
+})
+
+const { syncMomentsCounts } = helpers
+
+function countFixture(n = 2) {
+  const cached = { other: 17 }
+  const rows = Array.from({ length: n }, (_, i) => {
+    const username = 'contact' + i
+    cached[username] = 5
+    return { username, postCountStatus: 'ready', postCount: 5 }
+  })
+  const log = { updates: 0, sorts: 0, queries: 0, progress: [], initial: rows, rows }
+  const api = {
+    query: async () => {
+      log.queries++
+      return { success: true, counts: { contact1: 6 } }
+    },
+    current: () => true,
+    cancelled: () => false,
+    progress: (value) => log.progress.push(value),
+    update: (fn) => {
+      log.updates++
+      log.rows = fn(log.rows)
+    },
+    sort: (next) => {
+      log.sorts++
+      return next.sort((a, b) => b.postCount - a.postCount)
+    },
+    persist: async (counts) => {
+      log.saved = counts
+    },
+  }
+  return { cached, log, api, run: () => syncMomentsCounts(rows, cached, api) }
+}
+
+test('all warm contact totals refresh in one read, sort and state change', async () => {
+  const { log, run } = countFixture(600)
+  assert.equal((await run()).state, 'completed')
+  assert.equal(log.queries, 1)
+  assert.equal(log.sorts, 1)
+  assert.equal(log.updates, 1)
+  assert.equal(log.rows[0].username, 'contact1')
+  assert.equal(log.rows[0].postCount, 6)
+  assert.equal(log.rows[1].postCount, 0)
+  assert.equal(log.saved.contact1, 6)
+  assert.equal(log.saved.other, 17)
+  assert.equal(log.progress.at(-1).resolved, 600)
+  assert.equal(log.progress.at(-1).running, false)
+})
+
+test('no-op revalidation avoids a write, sort and list replacement', async () => {
+  const { log, api, cached, run } = countFixture()
+  api.query = async () => ({ success: true, counts: cached })
+  assert.equal((await run()).state, 'completed')
+  assert.equal(log.sorts, 0)
+  assert.equal(log.rows, log.initial)
+  assert.equal(log.saved, undefined)
+})
+
+test('failed and cancelled queries preserve known totals and end progress', async () => {
+  for (const mode of ['throws', 'error', 'negative', 'malformed', 'cancel']) {
+    const { api, log, run } = countFixture()
+    api.query = async () => {
+      if (mode === 'throws') throw Error('no database')
+      if (mode === 'malformed') return { success: true, counts: [] }
+      return { success: mode !== 'error', counts: { contact1: -1 } }
+    }
+    api.cancelled = () => mode === 'cancel'
+    assert.equal((await run()).state, mode === 'cancel' ? 'canceled' : 'failed')
+    assert.equal(log.rows[0].postCount, 5)
+    assert.equal(log.updates, 0)
+    assert.equal(log.saved, undefined)
+    assert.equal(log.progress.at(-1).running, false)
+    assert.ok(log.progress.at(-1).message)
+  }
+})
+
+test('an account switch discards a late query and a failed cache write keeps fresh values', async () => {
+  const old = countFixture()
+  const inflight = old.run()
+  old.api.current = () => false
+  assert.equal(await inflight, undefined)
+  assert.equal(old.log.updates, 0)
+  assert.equal(old.log.saved, undefined)
+  const fresh = countFixture()
+  fresh.api.persist = async () => {
+    throw Error('disk full')
+  }
+  assert.equal((await fresh.run()).state, 'completed')
+  assert.equal(fresh.log.rows[0].postCount, 6)
+})

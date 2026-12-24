@@ -10,8 +10,8 @@ async function loadMomentsRanks(fetchPage, pageSize, current, progress) {
     const name = clean(person?.nickname) || clean(person) || id
     if (!name) return
     const key = id ? 'id:' + id : 'name:' + name
-    if (id && seen?.has(id)) return
-    if (id) seen?.add(id)
+    if (seen?.has(key)) return
+    seen?.add(key)
     let row = map.get(key)
     if (!row) {
       row = { key, name, count: 0, latestTime: time }
