@@ -50,7 +50,7 @@ function MomentsCheckButton() {
     children: [
       x.jsx('h4', {children: label}),
       line('动态', counts.posts), line('媒体', counts.items), line('已有缓存记录', counts.cached),
-      line('微信缓存候选', counts.local || 0), line('需联网确认', counts.remote), line('无有效地址', counts.invalid),
+      line('微信缓存候选', counts.local || 0), line('备用地址', counts.mirrors || 0), line('需联网确认', counts.remote), line('无有效地址', counts.invalid),
       line('无单独封面', counts.noPoster), line('只有封面', counts.noSource), line('视频', counts.video),
     ],
   }, label)
@@ -79,7 +79,7 @@ function MomentsCheckButton() {
       ]}),
       scan.all && x.jsxs('div', {className: 'moments-check-results',
         children: sample ? [network('我的封面', sample.personal), network('其他抽样', sample.others)] : [section('全部朋友圈', scan.all), section('我的朋友圈', scan.mine)]}),
-      x.jsx('p', {children: sample ? '只检查微信封面请求的响应。响应成功仍需打开图片确认。未检查的视频和原文件不计入失败。' : '只核对地址和缓存记录，不下载媒体。没有缓存或单独封面的项目仍可能正常显示。'}),
+      x.jsx('p', {children: sample ? '只检查微信封面请求的响应。响应成功仍需打开图片确认。未检查的视频和原文件不计入失败。' : '只核对地址和缓存记录，不下载媒体。已核对 ' + (scan.indexed || 0).toLocaleString('zh-CN') + ' 个微信缓存标识。没有缓存仍可能正常显示。'}),
       !scan.running && !scan.failed && !sample && x.jsxs('div', {className:'moments-check-action', children:[
         x.jsx('button', {type: 'button', onClick: () => run(true), children: '联网核验封面'}),
         x.jsx('p', {children:'仅访问微信媒体服务，最多检查自己的 1,500 个封面，另抽查 200 个。随时可以停止。'}),

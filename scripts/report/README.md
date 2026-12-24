@@ -14,7 +14,9 @@
 ## 图片与预览
 
 - 聊天图片优先使用原有索引。识别消息记录和附件文件名中的 32 位文件标识，读取失败时检查当前账号、会话和月份中同标识的普通图、气泡图及缩略图。沿用现有图片服务，拒绝通过不可信路径、符号链接或相近的发送时间拼接回退文件。
-- 朋友圈工具栏的“检查媒体”按页核对可见动态的媒体地址与缓存文件名。该操作不会读取图片内容或联网。关闭面板即停止，切换账号后旧结果无效。缓存命中仅表示存在记录，媒体能否显示需要单独打开确认。
+- macOS 可使用独立的 `weflow-image-frame` 辅助程序处理现有读取服务交出的 HEVC 静态帧。程序从标准输入接收一个视频帧，借助 VideoToolbox 和 Core Image 转成 JPEG。没有目录、账号或密钥参数。并发最多两个进程，输入上限 32 MiB，像素上限 4,800 万。无法转换时保留原有处理流程和已存在的预览。
+- 只有与该条媒体地址匹配的 XML 才能补充候选封面。最多使用两个微信媒体域名的备用地址，保留每个地址自己的参数。视频获取为等待响应和传输停滞分别设置超时，连接中断后清理本次创建的临时文件。
+- 朋友圈工具栏的“检查媒体”按页核对可见动态的媒体地址与缓存文件名。微信缓存候选和备用地址是重叠的线索，不能作为预览成功数。该操作不会读取图片内容或联网。关闭面板即停止，切换账号后旧结果无效。缓存命中仅表示存在记录，媒体能否显示需要单独打开确认。
 - 手动点击“联网核验封面”后才会对微信图片域名发送小范围请求。每批至多两个请求，上限为个人 1,500 项和其他动态 200 项，其他动态每隔 140 项抽取一项。跳过非指定域名和视频，遇到限流、连续异常或切换账号时停止。该检查只能判断服务响应，不能证明图片可解码。不会自动获取全部原件。
 - 保持原有带签名地址的路径与参数。只对允许的微信媒体地址在 TLS 失败时尝试一次独立的 Electron 会话，沿用证书检查、禁止自动重定向和发送 Cookie。
 - 加载失败的预览会区分封面与原文件的状态。界面只展示允许的分类和 HTTP 状态码，隐藏原始错误、访问参数和文件路径。
@@ -31,7 +33,9 @@
 cp deps/macos/universal/libWCDB.dylib build-macos/
 export WEFLOW_API_LIB="$PWD/build-macos/libwcdb_api.dylib"
 python3 tests/test_sns_media_parser.py
-node --test tests/test_moments_ranking.mjs tests/test_macos_windows.mjs tests/test_media_previews.mjs
+cmake --build build-macos --target weflow-image-frame
+export WEFLOW_FRAME_TEST_BIN="$PWD/build-macos/weflow-image-frame"
+node --test tests/test_moments_ranking.mjs tests/test_macos_windows.mjs tests/test_media_previews.mjs tests/test_chat_frame.mjs
 python3 -m unittest discover -s tests -p 'test_*.py'
 TZ=America/New_York python3 tests/test_report_integration.py
 TZ=Asia/Kathmandu python3 tests/test_report_integration.py
@@ -50,6 +54,16 @@ python3 tests/test_report_worker.py
 python3 scripts/patch_weflow_reports.py --app "$WEFLOW_TEST_APP" --check
 python3 scripts/patch_weflow_reports.py --app "$WEFLOW_TEST_APP" --output-dir artifacts/report-stage
 node tests/test_agent_tool_stream.mjs --after artifacts/report-stage/app.asar
+```
+
+在 macOS 测试副本中安装与目标架构一致的辅助程序。使用包含原始应用副本的临时目录，后续安装前还需核对所有资源摘要。没有设置环境变量时会跳过使用真实 VideoToolbox 的测试。
+
+```sh
+dest="$PWD/artifacts/WeFlow.app/Contents/Resources/resources/image/macos"
+test -d "$PWD/artifacts/WeFlow.app/Contents/Resources" || exit 1
+mkdir -p "$dest"
+install -m 755 "$WEFLOW_FRAME_TEST_BIN" "$dest/weflow-image-frame"
+codesign --verify --strict "$dest/weflow-image-frame"
 ```
 
 输出目录中的 `app.asar` 和 `Info.plist` 需与新构建的原生库配套，并在应用副本上核对签名、启动和原有的钥匙串访问。更换启动程序的签名可能引发新的钥匙串授权提示。脚本不覆盖安装目录。测试 UI 时可用同秒发布的 121 条动态核对排行、列表和导出的条数，并检查空年份、长昵称、常用语和全部 11 张导出图片。

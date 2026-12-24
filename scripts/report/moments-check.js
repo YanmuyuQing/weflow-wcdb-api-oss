@@ -95,9 +95,13 @@ function makeMomentsChecker(service, isVideo) {
           if (id) state.seen.add(id)
           const row = momentsMediaSummary(post, cached, isVideo)
           if (state.index) {
-            row.local = (post.media || []).filter(item => momentsCacheMatch(state.index, item)).length
+            const refs = momentsReferences(post.rawXml, post.media)
+            row.local = (post.media || []).filter((item, i) => momentsCacheMatch(state.index, item, refs[i])).length
+            row.mirrors = refs.filter(item => item?.alternatives?.length).length
             state.all.local ??= 0
             state.mine.local ??= 0
+            state.all.mirrors ??= 0
+            state.mine.mirrors ??= 0
           }
           if (state.pending) {
             for (const item of post.media || []) {
@@ -117,7 +121,7 @@ function makeMomentsChecker(service, isVideo) {
       state.busy = false
       if (done) stop(sender, state)
       else state.timer = setTimeout(() => stop(sender, state), 60000)
-      const result = {done, all: {...state.all}, mine: {...state.mine}}
+      const result = {done, all: {...state.all}, mine: {...state.mine}, indexed: state.index?.size || 0}
       if (state.pending) {
         result.sample = {personal: {...state.personal}, others: {...state.others}, reason: state.stopReason}
       }

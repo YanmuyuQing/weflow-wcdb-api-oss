@@ -24,3 +24,12 @@ function chatNeedsMessageLookup(failure) {
   return !failure || /未找到图片文件|未找到DAT文件|缺少图片标识/.test(failure.error || '') ||
     (!failure.error && failure.failureKind === 'not_found')
 }
+
+function chatDisplaySource(address) {
+  if (!address || address.startsWith('data:')) return '图片'
+  const path = address.split(/[?#]/)[0]
+  if (/[._]b\.(?:jpe?g|png|gif|webp)$/i.test(path)) return '图片（气泡预览）'
+  if (/[._](?:t|thumb)\.(?:jpe?g|png|gif|webp)$/i.test(path)) return '图片（缩略图）'
+  if (/[._]h(?:d)?\.(?:jpe?g|png|gif|webp)$/i.test(path)) return '图片（高清）'
+  return '图片'
+}

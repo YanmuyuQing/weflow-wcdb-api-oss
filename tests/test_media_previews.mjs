@@ -6,11 +6,13 @@ import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
+import {PassThrough} from 'node:stream'
+import {setTimeout as pause} from 'node:timers/promises'
 import vm from 'node:vm'
 
 function helpers(api = {}) {
   const context = { require: createRequire(import.meta.url), URL, AbortSignal, AbortController, setTimeout, clearTimeout, window: { electronAPI: api } }
-  for (const name of ['chat-files', 'chat-preview', 'moments-check', 'moments-preview', 'moments-cache', 'moments-transport', 'moments-sample']) {
+  for (const name of ['chat-files', 'chat-preview', 'moments-check', 'moments-preview', 'moments-cache', 'moments-transport', 'moments-sample', 'moments-references']) {
     const file = new URL('../scripts/report/' + name + '.js', import.meta.url)
     vm.runInNewContext(readFileSync(file, 'utf8'), context)
   }
@@ -264,4 +266,81 @@ test('account cache index checks exact names and avoids symlinks or unrelated fi
   assert.equal(index.get(base).length, 1)
   assert.equal(momentsCacheMatch(index, {md5: base}), true)
   assert.equal(momentsCacheMatch(index, {md5: other}), false)
+})
+
+test('backup covers stay with their own media item and never receive original credentials', async () => {
+  const calls = []
+  const context = helpers({sns: {proxyImage: async request => {
+    calls.push(request)
+    return request.url.endsWith('backup') ? {success: true, dataUrl: 'data:image/jpeg;base64,test'} :
+      {success: false, status: 404}
+  }}})
+  const source = 'https://mmsns.qpic.cn/image'
+  const mirror = 'https://mmsns.qpic.cn/backup'
+  const xml = '<mediaList><media><id>74</id><url md5="' + base + '">' + source + '</url>' +
+    '<LivePhoto><media><url>https://example.test/wrong</url></media></LivePhoto>' +
+    '<coverUrl><![CDATA[' + mirror + ']]></coverUrl></media>' +
+    '<media><url>' + source + '2</url><coverUrl>https://example.test/leak</coverUrl></media></mediaList>'
+  const media = [{url: source}, {url: source + '2'}]
+  const refs = context.momentsReferences(xml, media)
+  assert.deepEqual([...refs[0].ids], ['74', base])
+  assert.deepEqual([...refs[0].alternatives], [mirror])
+  assert.equal(refs[1].alternatives.length, 0)
+  assert.equal(context.momentsReferences(xml, media.slice(1)).length, 0)
+  assert.equal(context.momentsReferences(xml, [media[1], media[0]])[0], null)
+  const result = await context.snsRequestMedia('cover', source, 'private', 'previous', () => false, [mirror])
+  assert.equal(result.success, true)
+  assert.deepEqual({...calls[2]}, {url: mirror})
+})
+
+test('alternate covers are not requested after cancellation or throttling', async () => {
+  let total = 0
+  const {snsRequestMedia} = helpers({sns: {proxyImage: async () => {
+    total++
+    return {success: false, status: total === 2 ? 429 : 404}
+  }}})
+  const failure = await snsRequestMedia('thumb', 'source', null, null, () => false, ['alt'])
+  assert.equal(failure.status, 429)
+  assert.equal(total, 2)
+  await snsRequestMedia('thumb', 'source', null, null, () => true, ['alt'])
+  assert.equal(total, 3)
+})
+
+test('timeouts apply to header delay and stalled reads, not the total length of a healthy transfer', async () => {
+  const { momentsOpenResponse, momentsReadResponse } = helpers()
+  const url = 'https://mmsns.qpic.cn/fixture'
+  let controller
+  const primary = async (address, headers, signal) => {
+    controller = signal
+    return new PassThrough()
+  }
+  const response = await momentsOpenResponse(url, {}, {primary, timeout: 15})
+  const chunks = []
+  momentsReadResponse(response, stream => stream.on('data', chunk => chunks.push(chunk)), assert.fail, 150)
+  for (let i = 0; i < 6; i++) {
+    await pause(35)
+    response.write('x')
+  }
+  assert.equal(controller.aborted, false)
+  response.end()
+  assert.equal(chunks.length, 6)
+
+  const stalled = new PassThrough()
+  const error = await new Promise(resolve => momentsReadResponse(stalled, () => {}, resolve, 20))
+  assert.match(error.message, /ETIMEDOUT/)
+  assert.equal(stalled.destroyed, true)
+  const delayed = (address, headers, signal) => new Promise((resolve, reject) => {
+    signal.addEventListener('abort', () => reject(Error('aborted')))
+  })
+  await assert.rejects(momentsOpenResponse(url, {}, {primary: delayed, timeout: 20}), /aborted/)
+})
+
+test('source descriptions distinguish recovered previews without exposing addresses or paths', () => {
+  const { chatDisplaySource, momentsDisplaySource } = helpers()
+  assert.equal(chatDisplaySource('file:///dir/name_b.jpg?cache'), '图片（气泡预览）')
+  assert.equal(chatDisplaySource('/dir/name_t.png'), '图片（缩略图）')
+  assert.equal(chatDisplaySource('data:image/jpg;base64,test'), '图片')
+  assert.equal(momentsDisplaySource({usedAlternative: true}, true), '朋友圈备用封面')
+  assert.equal(momentsDisplaySource({videoPath: '/private'}, true), '朋友圈视频帧预览')
+  assert.equal(momentsDisplaySource({usedOriginal: true}, false), '朋友圈原图预览')
 })

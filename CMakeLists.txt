@@ -40,6 +40,16 @@ set_target_properties(wcdb_api PROPERTIES
 if(APPLE)
     message(STATUS "Configuring for Apple macOS (${CMAKE_SYSTEM_PROCESSOR})")
 
+    # Standalone image helper, separate from the database's C ABI.
+    enable_language(OBJCXX)
+    add_executable(weflow-image-frame src/macos_image_frame.mm)
+    set_target_properties(weflow-image-frame PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED YES)
+    target_compile_options(weflow-image-frame PRIVATE -fobjc-arc)
+    foreach(FRAMEWORK Foundation CoreFoundation CoreGraphics CoreImage CoreMedia CoreVideo ImageIO VideoToolbox)
+        find_library(IMAGE_${FRAMEWORK} ${FRAMEWORK} REQUIRED)
+        target_link_libraries(weflow-image-frame PRIVATE "${IMAGE_${FRAMEWORK}}")
+    endforeach()
+
     # Homebrew prefix
     set(HOMEBREW_PREFIX "/opt/homebrew" CACHE PATH "Homebrew prefix")
     include_directories(${HOMEBREW_PREFIX}/include)

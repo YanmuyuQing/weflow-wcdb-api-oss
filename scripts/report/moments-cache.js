@@ -36,11 +36,12 @@ async function momentsLocalIndex(service) {
   return names
 }
 
-function momentsCacheMatch(index, media) {
+function momentsCacheMatch(index, media, refs) {
   if (!index?.size || !media) return false
   if (/^[a-f0-9]{32}$/i.test(media.md5) && index.has(media.md5.toLowerCase())) return true
   const hash = text => require('node:crypto').createHash('md5').update(text).digest('hex')
-  for (const value of [media.thumb, media.url]) {
+  for (const id of refs?.ids || []) if (index.has(id) || index.has(hash(id))) return true
+  for (const value of new Set([media.thumb, media.url, ...(refs?.raw || [])])) {
     if (!value || typeof value !== 'string') continue
     try {
       const url = new URL(value)

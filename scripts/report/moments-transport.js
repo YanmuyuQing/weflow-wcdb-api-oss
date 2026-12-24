@@ -81,18 +81,26 @@ async function momentsOpenResponse(address, headers, {
   const url = new URL(address)
   if (url.protocol !== 'https:' || url.username || url.password || url.port)
     throw Error('ERR_INVALID_URL')
-  const deadline = () => {
-    const timer = AbortSignal.timeout(timeout)
-    return cancel ? AbortSignal.any([cancel, timer]) : timer
+  // Time to response headers and inactivity during a transfer are
+  // separate limits. A healthy video can take longer than either.
+  const connect = async (send, options) => {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeout)
+    try {
+      const signal = cancel ? AbortSignal.any([cancel, controller.signal]) : controller.signal
+      return await send(url.href, options, signal)
+    } finally {
+      clearTimeout(timer)
+    }
   }
   try {
-    return await primary(url.href, headers, deadline())
+    return await connect(primary, headers)
   } catch (cause) {
     if (cancel?.aborted || !momentsCDN(address) || !momentsConnectionCode(cause).startsWith('TLS_')) throw cause
     const safe = {Accept: headers.Accept || '*/*'}
     if (headers.Range) safe.Range = headers.Range
     try {
-      return await secondary(url.href, safe, deadline())
+      return await connect(secondary, safe)
     } catch (next) {
       // Keep the diagnostic from the original request when Chromium gives
       // only a generic fetch exception.
@@ -105,9 +113,28 @@ function momentsResponseError(cause) {
   return {success: false, error: cause?.name === 'AbortError' ? 'ETIMEDOUT' : momentsConnectionCode(cause)}
 }
 
-function momentsReceive(address, headers, response, fail) {
-  momentsOpenResponse(address, headers).then(stream => {
-    stream.on('error', fail)
+function momentsReadResponse(stream, response, fail, timeout = 15000) {
+  const timer = setTimeout(() => stream.destroy(new Error('ETIMEDOUT')), timeout)
+  const stop = () => clearTimeout(timer)
+  stream.once('end', stop)
+  stream.once('close', stop)
+  stream.on('error', cause => { stop(); fail(cause) })
+  try {
+    // Let the consumer attach its pipe first. Adding a data listener
+    // before that would put a readable into flowing mode prematurely.
     response(stream)
-  }).catch(fail)
+    if (stream.destroyed || stream.readableEnded) stop()
+    else stream.on('data', () => timer.refresh())
+  } catch (cause) {
+    stop()
+    stream.destroy()
+    fail(cause)
+  }
+}
+
+function momentsReceive(address, headers, response, fail) {
+  momentsOpenResponse(address, headers).then(
+    stream => momentsReadResponse(stream, response, fail),
+    fail,
+  )
 }

@@ -38,11 +38,11 @@ function momentsStage(result) {
   return ['视频封面', '视频', '图片', '头像', '其他'].includes(result?.channel) ? result.channel + ' ' + label : label
 }
 
-async function snsRequestMedia(url, alternate, key, previousKey, cancelled = () => false) {
-  const request = async address => {
+async function snsRequestMedia(url, alternate, key, previousKey, cancelled = () => false, alternatives = []) {
+  const request = async (address, mirror = false) => {
     if (!address) return {success: false, missing: true}
     try {
-      const result = await window.electronAPI.sns.proxyImage({url: address, key, previousKey})
+      const result = await window.electronAPI.sns.proxyImage(mirror ? {url: address} : {url: address, key, previousKey})
       if (result?.success && (result.dataUrl || result.videoPath)) return result
       return {success: false, status: result?.status, error: result?.error, channel: result?.channel}
     } catch {
@@ -50,11 +50,25 @@ async function snsRequestMedia(url, alternate, key, previousKey, cancelled = () 
     }
   }
   const primary = await request(url)
-  if (primary.success || cancelled() || !alternate || alternate === url || Number(primary.status) === 429)
-    return primary
-  const original = await request(alternate)
-  if (original.success) return original
+  if (primary.success || cancelled() || Number(primary.status) === 429) return primary
+  const original = !alternate || alternate === url ? primary : await request(alternate)
+  if (original.success) return {...original, usedOriginal: true}
+  if (Number(original.status) === 429) return original
+  for (const address of alternatives.slice(0, 2)) {
+    if (cancelled()) break
+    if (!address || address === url || address === alternate) continue
+    const result = await request(address, true)
+    if (result.success) return {...result, usedAlternative: true}
+    if (Number(result.status) === 429) return result
+  }
+  if (primary === original) return primary
   const best = momentsRetryable(primary) && !momentsRetryable(original) && Number(original.status) !== 429
     ? primary : original
   return {...best, detail: '封面 ' + momentsStage(primary) + ' · 原文件 ' + momentsStage(original)}
+}
+
+function momentsDisplaySource(result, video, primaryIsOriginal) {
+  if (result.usedAlternative) return '朋友圈备用封面'
+  if (video) return result.videoPath ? '朋友圈视频帧预览' : '朋友圈视频封面'
+  return result.usedOriginal || primaryIsOriginal ? '朋友圈原图预览' : '朋友圈图片预览'
 }
